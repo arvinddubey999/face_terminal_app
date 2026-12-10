@@ -76,7 +76,7 @@ class _TasksScreenState extends State<TasksScreen> {
   void _loadTasks() async {
     setState(() => _isLoading = true);
     try {
-      final statusParam = (_selectedStatus != 'all' && _selectedStatus != 'user_wise') ? _selectedStatus : null;
+      final statusParam = _selectedStatus != 'all' ? _selectedStatus : null;
       final res = await ApiService.getTasks(
         status: statusParam,
         search: _searchController.text.trim().isNotEmpty ? _searchController.text.trim() : null,
@@ -811,17 +811,17 @@ class _TasksScreenState extends State<TasksScreen> {
                 ),
                 const SizedBox(height: 10),
 
-                // Status Tabs with Badge Counts
+                // Status Tabs with Badge Counts + Independent User-Wise Breakdown Toggle
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      _userWiseToggleChip(),
                       _statusChip('all', 'All', _counts['all'] ?? 0),
                       _statusChip('pending', 'Pending', _counts['pending'] ?? 0),
                       _statusChip('in_progress', 'In Progress', _counts['in_progress'] ?? 0),
                       _statusChip('completed', 'Completed', _counts['completed'] ?? 0),
                       _statusChip('overdue', 'Overdue', _counts['overdue'] ?? 0, isDanger: true),
-                      _statusChip('user_wise', '👥 User Wise', _allTasks.map((t) => t.assignedToName ?? 'Unassigned').toSet().length),
                     ],
                   ),
                 ),
@@ -970,7 +970,7 @@ class _TasksScreenState extends State<TasksScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'User-Wise Breakdown (${groups.length} users with tasks)',
+                  'User-Wise (${_selectedStatus.replaceAll('_', ' ').toUpperCase()}) • ${groups.length} users',
                   style: const TextStyle(color: Color(0xFF3730A3), fontWeight: FontWeight.bold, fontSize: 13),
                 ),
               ),
@@ -1045,6 +1045,50 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  Widget _userWiseToggleChip() {
+    final userCount = _filteredTasks.map((t) => t.assignedToName ?? 'Unassigned').toSet().length;
+    return GestureDetector(
+      onTap: () {
+        setState(() {
+          _isUserWiseView = !_isUserWiseView;
+        });
+      },
+      child: Container(
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: _isUserWiseView ? const Color(0xFF4F46E5) : const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: _isUserWiseView ? const Color(0xFF818CF8) : Colors.white24,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('👥 User Wise', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5)),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: _isUserWiseView ? Colors.white : Colors.white24,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                '$userCount',
+                style: TextStyle(
+                  color: _isUserWiseView ? const Color(0xFF4F46E5) : Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 10.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _statusChip(String key, String label, int count, {bool isDanger = false}) {
     final isSel = _selectedStatus == key;
     return GestureDetector(
@@ -1052,7 +1096,6 @@ class _TasksScreenState extends State<TasksScreen> {
         if (_selectedStatus != key) {
           setState(() {
             _selectedStatus = key;
-            _isUserWiseView = (key == 'user_wise');
           });
           _loadTasks();
         }

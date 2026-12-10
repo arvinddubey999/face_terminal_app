@@ -11,6 +11,10 @@ class FaceExtractionResult {
   final List<double>? embedding;
   final double? qualityScore;
   final String? compactPhotoPath;
+  final double? leftEyeOpenProbability;
+  final double? rightEyeOpenProbability;
+  final double? smilingProbability;
+  final double? contrastStdDev;
   final String? error;
 
   const FaceExtractionResult({
@@ -18,6 +22,10 @@ class FaceExtractionResult {
     this.embedding,
     this.qualityScore,
     this.compactPhotoPath,
+    this.leftEyeOpenProbability,
+    this.rightEyeOpenProbability,
+    this.smilingProbability,
+    this.contrastStdDev,
     this.error,
   });
 }
@@ -151,10 +159,11 @@ class FaceRecognitionService {
       }
 
       // Optional open-eyes check (lightweight anti-spoof / attentiveness gate)
+      final lOpen = face.leftEyeOpenProbability;
+      final rOpen = face.rightEyeOpenProbability;
+      final smileProb = face.smilingProbability;
       if (requireOpenEyes) {
-        final lOpen = face.leftEyeOpenProbability;
-        final rOpen = face.rightEyeOpenProbability;
-        if (lOpen != null && rOpen != null && lOpen < 0.20 && rOpen < 0.20) {
+        if (lOpen != null && rOpen != null && lOpen < 0.25 && rOpen < 0.25) {
           return const FaceExtractionResult(
             success: false,
             error: 'Please keep your eyes open while scanning your face.',
@@ -162,55 +171,64 @@ class FaceRecognitionService {
         }
       }
 
-      // Eye-level roll alignment if head has mild tilt (> 2.5 deg)
-      img.Image alignedSource = upright;
+      // Eye-level roll alignment without creating black triangle artifacts in the tight crop:
+      // Rotate a generous padded region (~28%) around the face center first, then extract the tight 8% padded crop.
       final dx = (rightEye.position.x - leftEye.position.x).toDouble();
       final dy = (rightEye.position.y - leftEye.position.y).toDouble();
       final eyeAngleDeg = math.atan2(dy, dx) * 180.0 / math.pi;
 
-      int cropX;
-      int cropY;
-      int cropW;
-      int cropH;
-
-      // Pad ML Kit tight face box by 8% for consistent MobileFaceNet framing
       final padX = box.width * 0.08;
       final padY = box.height * 0.08;
-      cropX = math.max(0, (box.left - padX).round());
-      cropY = math.max(0, (box.top - padY).round());
-      final rightBound = math.min(upright.width, (box.right + padX).round());
-      final bottomBound = math.min(upright.height, (box.bottom + padY).round());
-      cropW = math.max(32, rightBound - cropX);
-      cropH = math.max(32, bottomBound - cropY);
+      final targetW = math.max(32, (box.width + padX * 2).round());
+      final targetH = math.max(32, (box.height + padY * 2).round());
 
-      img.Image croppedFace = img.copyCrop(
-        alignedSource,
-        x: cropX,
-        y: cropY,
-        width: cropW,
-        height: cropH,
-      );
-
-      if (eyeAngleDeg.abs() > 2.5 && eyeAngleDeg.abs() <= 22.0) {
-        croppedFace = img.copyRotate(croppedFace, angle: -eyeAngleDeg);
-        // Re-center trim to remove black rotation corners
-        final trim = (croppedFace.width * 0.06).round();
-        if (croppedFace.width > trim * 3 && croppedFace.height > trim * 3) {
-          croppedFace = img.copyCrop(
-            croppedFace,
-            x: trim,
-            y: trim,
-            width: croppedFace.width - (trim * 2),
-            height: croppedFace.height - (trim * 2),
-          );
-        }
+      img.Image croppedFace;
+      if (eyeAngleDeg.abs() > 3.0 && eyeAngleDeg.abs() <= 22.0) {
+        final bigPadX = box.width * 0.30;
+        final bigPadY = box.height * 0.30;
+        final bigLeft = math.max(0, (box.left - bigPadX).round());
+        final bigTop = math.max(0, (box.top - bigPadY).round());
+        final bigRight = math.min(upright.width, (box.right + bigPadX).round());
+        final bigBottom = math.min(upright.height, (box.bottom + bigPadY).round());
+        final bigCrop = img.copyCrop(
+          upright,
+          x: bigLeft,
+          y: bigTop,
+          width: math.max(32, bigRight - bigLeft),
+          height: math.max(32, bigBottom - bigTop),
+        );
+        final rotated = img.copyRotate(bigCrop, angle: -eyeAngleDeg);
+        final innerX = math.max(0, ((rotated.width - targetW) / 2).round());
+        final innerY = math.max(0, ((rotated.height - targetH) / 2).round());
+        final innerW = math.min(targetW, rotated.width - innerX);
+        final innerH = math.min(targetH, rotated.height - innerY);
+        croppedFace = img.copyCrop(
+          rotated,
+          x: innerX,
+          y: innerY,
+          width: math.max(32, innerW),
+          height: math.max(32, innerH),
+        );
+      } else {
+        final cropX = math.max(0, (box.left - padX).round());
+        final cropY = math.max(0, (box.top - padY).round());
+        final rightBound = math.min(upright.width, (box.right + padX).round());
+        final bottomBound = math.min(upright.height, (box.bottom + padY).round());
+        croppedFace = img.copyCrop(
+          upright,
+          x: cropX,
+          y: cropY,
+          width: math.max(32, rightBound - cropX),
+          height: math.max(32, bottomBound - cropY),
+        );
       }
 
-      // Brightness & Laplacian sharpness check on 64x64 face crop
+      // Brightness, contrast (anti-flatness), & Laplacian sharpness check on 64x64 face crop
       final qualityImg = img.copyResize(croppedFace, width: 64, height: 64);
       final qualityStats = _evaluateCropQuality(qualityImg);
       final double meanLum = qualityStats['luminance']!;
       final double sharpness = qualityStats['sharpness']!;
+      final double contrastStd = qualityStats['contrast']!;
 
       if (meanLum < 35.0) {
         return const FaceExtractionResult(
@@ -224,7 +242,13 @@ class FaceRecognitionService {
           error: 'Face photo is overexposed/too bright. Avoid direct glare.',
         );
       }
-      if (requireSharp && sharpness < 24.0) {
+      if (requireSharp && contrastStd < 16.0) {
+        return const FaceExtractionResult(
+          success: false,
+          error: 'Low face detail detected. Avoid backlighting or blurry screen photos.',
+        );
+      }
+      if (requireSharp && sharpness < 20.0) {
         return const FaceExtractionResult(
           success: false,
           error: 'Face photo is blurry. Hold phone steady and try again.',
@@ -259,6 +283,10 @@ class FaceRecognitionService {
         embedding: embedding,
         qualityScore: double.parse(qualityScore.toStringAsFixed(2)),
         compactPhotoPath: compactPath ?? imagePath,
+        leftEyeOpenProbability: lOpen,
+        rightEyeOpenProbability: rOpen,
+        smilingProbability: smileProb,
+        contrastStdDev: double.parse(contrastStd.toStringAsFixed(2)),
       );
     } on PlatformException catch (e) {
       debugPrint('FaceRecognitionService PlatformException: $e');
@@ -300,6 +328,7 @@ class FaceRecognitionService {
     final h = patch64.height;
     final lums = List<double>.filled(w * h, 0.0);
     double sumL = 0.0;
+    double sumLSq = 0.0;
 
     for (int y = 0; y < h; y++) {
       for (int x = 0; x < w; x++) {
@@ -307,9 +336,13 @@ class FaceRecognitionService {
         final lum = 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
         lums[y * w + x] = lum;
         sumL += lum;
+        sumLSq += lum * lum;
       }
     }
-    final meanLum = sumL / (w * h);
+    final totalPx = w * h;
+    final meanLum = sumL / totalPx;
+    final varianceLum = math.max(0.0, (sumLSq / totalPx) - (meanLum * meanLum));
+    final contrastStd = math.sqrt(varianceLum);
 
     // Laplacian variance for sharpness
     double sumLap = 0.0;
@@ -334,6 +367,7 @@ class FaceRecognitionService {
     return {
       'luminance': meanLum,
       'sharpness': lapVar.abs(),
+      'contrast': contrastStd,
     };
   }
 

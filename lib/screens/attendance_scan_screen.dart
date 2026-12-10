@@ -346,16 +346,19 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
     String? photoPath;
     String? compactUploadPath;
     List<double>? verifiedEmbedding;
+    int verifiedFrameCount = 0;
+    bool livenessPassed = false;
+    String livenessType = 'none';
 
     try {
       if (_cameraController != null && _cameraController!.value.isInitialized) {
-        // Capture 2 consecutive frames (~220ms apart) for stability & basic liveness consistency
+        // Step 1: Capture initial open-eye anchor frame
         final xfile1 = await _cameraController!.takePicture();
         photoPath = xfile1.path;
 
         setState(() {
           _capturedImage = File(photoPath!);
-          _faceStatusText = 'Validating face quality & extracting AI embedding...';
+          _faceStatusText = 'Checking face clarity & initial biometrics...';
         });
 
         final res1 = await FaceRecognitionService.instance.extractFaceEmbedding(
@@ -377,50 +380,98 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
           return;
         }
 
-        await Future.delayed(const Duration(milliseconds: 220));
-        final xfile2 = await _cameraController!.takePicture();
-        final res2 = await FaceRecognitionService.instance.extractFaceEmbedding(
-          xfile2.path,
-          requireSharp: true,
-          requireOpenEyes: true,
-        );
-        try {
-          await File(xfile2.path).delete();
-        } catch (_) {}
-
-        if (!res2.success || res2.embedding == null) {
-          setState(() {
-            _isScanning = false;
-            _isTakingPhoto = false;
-            _faceVerified = false;
-            _capturedImage = null;
-            _errorMessage = res2.error ?? 'Hold steady so two consistent frames can be verified.';
-            _faceStatusText = 'Tap "Scan Face Now" to retry';
-          });
-          return;
-        }
-
-        final frameConsistency = FaceRecognitionService.cosineSimilarity(
-          res1.embedding!,
-          res2.embedding!,
-        );
-        if (frameConsistency < 0.78) {
-          setState(() {
-            _isScanning = false;
-            _isTakingPhoto = false;
-            _faceVerified = false;
-            _capturedImage = null;
-            _errorMessage = 'Face moved too quickly between frames. Hold steady and retry.';
-            _faceStatusText = 'Tap "Scan Face Now" to retry';
-          });
-          return;
-        }
-
-        verifiedEmbedding = FaceRecognitionService.averageAndNormalize([
-          res1.embedding!,
-          res2.embedding!,
-        ]);
+        // Step 2: Active Anti-Spoof Liveness Challenge (blocks printed banners, paper photos, & phone screen photos)
+        final List<List<double>> openEmbeddings = [res1.embedding!];
+        verifiedFrameCount = 1;
         compactUploadPath = res1.compactPhotoPath ?? photoPath;
+
+        final double baseSmile = res1.smilingProbability ?? 0.0;
+        final double baseEyeOpen = ((res1.leftEyeOpenProbability ?? 0.85) + (res1.rightEyeOpenProbability ?? 0.85)) / 2.0;
+        bool sawEyeDip = baseEyeOpen < 0.38;
+
+        if (mounted) {
+          setState(() {
+            _capturedImage = null; // Keep live preview visible so person can blink/smile naturally!
+            _faceStatusText = 'Please BLINK your eyes or SMILE naturally...';
+          });
+        }
+
+        for (int probe = 0; probe < 8; probe++) {
+          if (!mounted || _cameraController == null || !_cameraController!.value.isInitialized) {
+            break;
+          }
+          await Future.delayed(const Duration(milliseconds: 240));
+          final xf = await _cameraController!.takePicture();
+          final resK = await FaceRecognitionService.instance.extractFaceEmbedding(
+            xf.path,
+            requireSharp: false,
+            requireOpenEyes: false,
+          );
+          try {
+            await File(xf.path).delete();
+          } catch (_) {}
+
+          if (!resK.success || resK.embedding == null) {
+            // Eye closure or brief blink motion may skip landmarks; continue polling
+            continue;
+          }
+
+          final sim = FaceRecognitionService.cosineSimilarity(res1.embedding!, resK.embedding!);
+          if (sim < 0.72) {
+            // Different face appeared mid-scan -> abort immediately
+            setState(() {
+              _isScanning = false;
+              _isTakingPhoto = false;
+              _faceVerified = false;
+              _capturedImage = null;
+              _errorMessage = 'Face changed during scan. Only one employee must stay in front of the camera.';
+              _faceStatusText = 'Tap "Scan Face Now" to retry';
+            });
+            await TtsService.speak('Face changed during scan. Please retry.');
+            return;
+          }
+
+          verifiedFrameCount++;
+
+          final lEye = resK.leftEyeOpenProbability ?? 0.8;
+          final rEye = resK.rightEyeOpenProbability ?? 0.8;
+          final eyeAvg = (lEye + rEye) / 2.0;
+          final smile = resK.smilingProbability;
+
+          if (lEye < 0.38 || rEye < 0.38 || (baseEyeOpen - eyeAvg) >= 0.30) {
+            sawEyeDip = true;
+          }
+
+          if (sawEyeDip && lEye > 0.55 && rEye > 0.55) {
+            livenessPassed = true;
+            livenessType = 'blink';
+            openEmbeddings.add(resK.embedding!);
+            if (openEmbeddings.length >= 2 && verifiedFrameCount >= 3) break;
+          } else if (smile != null && (smile - baseSmile).abs() >= 0.28 && lEye > 0.45 && rEye > 0.45) {
+            livenessPassed = true;
+            livenessType = 'smile';
+            openEmbeddings.add(resK.embedding!);
+            if (openEmbeddings.length >= 2 && verifiedFrameCount >= 3) break;
+          } else if (lEye > 0.55 && rEye > 0.55 && openEmbeddings.length < 3) {
+            openEmbeddings.add(resK.embedding!);
+          }
+        }
+
+        if (!livenessPassed || verifiedFrameCount < 3) {
+          const spoofMsg = 'Liveness check failed! Please blink your eyes or smile naturally (photos or screens are not allowed).';
+          setState(() {
+            _isScanning = false;
+            _isTakingPhoto = false;
+            _faceVerified = false;
+            _capturedImage = null;
+            _errorMessage = spoofMsg;
+            _faceStatusText = 'Tap "Scan Face Now" and blink your eyes';
+          });
+          await TtsService.speak('Please blink your eyes inside the circle');
+          return;
+        }
+
+        verifiedEmbedding = FaceRecognitionService.averageAndNormalize(openEmbeddings);
       } else {
         // Fallback to ImagePicker if camera controller is unavailable
         final cameraDevice = _isFrontCamera ? CameraDevice.front : CameraDevice.rear;
@@ -450,6 +501,8 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
           }
           verifiedEmbedding = res1.embedding;
           compactUploadPath = res1.compactPhotoPath ?? photoPath;
+          verifiedFrameCount = 1;
+          livenessPassed = false;
         }
       }
 
@@ -463,12 +516,12 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
       }
 
       setState(() {
-        _faceStatusText = 'Matching AI embedding & fetching GPS location...';
+        _faceStatusText = 'Matching AI embedding & fetching exact GPS location...';
       });
 
-      // Get real GPS coordinates from device (falls back to office coords if GPS is unavailable)
-      double punchLat = await ApiService.getOfficeLat();
-      double punchLng = await ApiService.getOfficeLng();
+      // Strictly require live device GPS coordinates (do NOT substitute cached office coords!)
+      double? punchLat;
+      double? punchLng;
       try {
         final pos = await ApiService.getDeviceCurrentPosition();
         if (pos != null) {
@@ -477,6 +530,20 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
         }
       } catch (e) {
         debugPrint("Error reading device GPS: $e");
+      }
+
+      if (punchLat == null || punchLng == null || (punchLat == 0.0 && punchLng == 0.0)) {
+        const gpsErr = 'Unable to detect exact GPS location. Please turn ON Location (GPS) and try again.';
+        setState(() {
+          _isScanning = false;
+          _isTakingPhoto = false;
+          _faceVerified = false;
+          _capturedImage = null;
+          _errorMessage = gpsErr;
+          _faceStatusText = 'Enable GPS and tap "Scan Face Now"';
+        });
+        await TtsService.speak(gpsErr);
+        return;
       }
 
       Map<String, dynamic> res;
@@ -489,7 +556,9 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
           lng: punchLng,
           faceEmbedding: verifiedEmbedding,
           faceModelVersion: FaceRecognitionService.modelVersion,
-          livenessFrames: 2,
+          livenessFrames: verifiedFrameCount,
+          livenessVerified: livenessPassed,
+          livenessType: livenessType,
         );
       } else {
         // Specific staff or Self attendance: verify embedding against registered employee profile
@@ -502,7 +571,9 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
           photoPath: compactUploadPath,
           faceEmbedding: verifiedEmbedding,
           faceModelVersion: FaceRecognitionService.modelVersion,
-          livenessFrames: 2,
+          livenessFrames: verifiedFrameCount,
+          livenessVerified: livenessPassed,
+          livenessType: livenessType,
         );
       }
 
@@ -539,7 +610,13 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
           _errorMessage = err;
           _capturedImage = null; // Resume live camera feed for retry
         });
-        await TtsService.speak('Face not recognized');
+        // Speak the actual validation error (location, geofence, duplicate, or face mismatch)
+        final spokenErr = err
+            .toString()
+            .replaceAll(RegExp(r'\s*\(Score:[^)]*\)'), '')
+            .replaceAll(RegExp(r'\s*\(Best similarity:[^)]*\)'), '')
+            .trim();
+        await TtsService.speak(spokenErr.isNotEmpty ? spokenErr : 'Attendance verification failed');
       }
     } catch (e) {
       setState(() {

@@ -29,6 +29,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> with SingleTickerPr
   final TextEditingController _replyController = TextEditingController();
   final List<XFile> _replyAttachments = [];
   final ImagePicker _picker = ImagePicker();
+  String _replyStatus = 'pending';
 
   List<dynamic> _allEmployees = [];
   List<dynamic> _categories = [];
@@ -37,6 +38,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> with SingleTickerPr
   void initState() {
     super.initState();
     _currentTask = widget.task;
+    _replyStatus = widget.task.status;
     int initialIndex = widget.initialTab == 'replies' ? 1 : (widget.initialTab == 'history' ? 2 : 0);
     _tabController = TabController(length: 3, vsync: this, initialIndex: initialIndex);
     _loadLatestTask();
@@ -57,6 +59,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> with SingleTickerPr
       if (res['data'] != null && mounted) {
         setState(() {
           _currentTask = TaskModel.fromJson(res['data']);
+          _replyStatus = _currentTask.status;
         });
       }
     } catch (e) {
@@ -611,9 +614,10 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> with SingleTickerPr
 
   void _postReply() async {
     final msg = _replyController.text.trim();
-    if (msg.isEmpty && _replyAttachments.isEmpty) {
+    final statusChanged = _replyStatus != _currentTask.status;
+    if (msg.isEmpty && _replyAttachments.isEmpty && !statusChanged) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a remark or attach file(s).')),
+        const SnackBar(content: Text('Please enter a remark, attach file(s), or update status.')),
       );
       return;
     }
@@ -623,7 +627,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> with SingleTickerPr
     try {
       final res = await ApiService.postTaskReply(
         _currentTask.id,
-        msg.isEmpty ? 'File attached' : msg,
+        msg.isEmpty ? (statusChanged ? 'Status updated to ${_replyStatus.replaceAll('_', ' ').toUpperCase()}' : 'File attached') : msg,
+        status: _replyStatus,
         attachmentPaths: _replyAttachments.map((f) => f.path).toList(),
       );
 
@@ -1419,12 +1424,50 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> with SingleTickerPr
                 ),
         ),
 
-        // Post Reply Form
+        // Post Reply Form (Remark + Status Update together)
         Container(
           padding: const EdgeInsets.all(12),
           color: const Color(0xFF1E293B),
           child: Column(
             children: [
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.sync_alt, color: Color(0xFF38BDF8), size: 16),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'Status:',
+                      style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _replyStatus,
+                          dropdownColor: const Color(0xFF1E293B),
+                          isDense: true,
+                          style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
+                          items: const [
+                            DropdownMenuItem(value: 'pending', child: Text('⏳ Pending (Not Started)')),
+                            DropdownMenuItem(value: 'in_progress', child: Text('⚡ In Progress')),
+                            DropdownMenuItem(value: 'completed', child: Text('✓ Completed / Done')),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) setState(() => _replyStatus = val);
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               if (_replyAttachments.isNotEmpty)
                 Container(
                   margin: const EdgeInsets.only(bottom: 8),

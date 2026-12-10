@@ -29,22 +29,37 @@ class ApiService {
         return null;
       }
 
-      // 1. Try to get last known position first (instant 0ms retrieval)
-      Position? lastKnown;
+      // 1. Check recent cached position only as a strict fallback (must be fresh < 45s & accurate <= 60m)
+      Position? freshLastKnown;
       try {
-        lastKnown = await Geolocator.getLastKnownPosition();
+        final cached = await Geolocator.getLastKnownPosition();
+        if (cached != null) {
+          final ageSec = DateTime.now().difference(cached.timestamp).inSeconds.abs();
+          if (ageSec <= 45 && cached.accuracy <= 60.0) {
+            freshLastKnown = cached;
+          }
+        }
       } catch (_) {}
 
-      // 2. Fetch fresh position with medium accuracy (resolves fast indoors via Wi-Fi/Cell/GPS fused provider)
+      // 2. Fetch fresh exact GPS fix (LocationAccuracy.best prevents 100-500m jumps onto nearby flyovers/highways)
       try {
-        final fresh = await Geolocator.getCurrentPosition(
-          desiredAccuracy: LocationAccuracy.medium,
-          timeLimit: const Duration(seconds: 8),
+        final bestPos = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.best,
+          timeLimit: const Duration(seconds: 10),
         );
-        return fresh;
+        return bestPos;
       } catch (e) {
-        debugPrint("Fresh GPS acquisition timed out indoors, using last known position: $e");
-        return lastKnown;
+        debugPrint("Best GPS timed out, trying high accuracy: $e");
+        try {
+          final highPos = await Geolocator.getCurrentPosition(
+            desiredAccuracy: LocationAccuracy.high,
+            timeLimit: const Duration(seconds: 6),
+          );
+          return highPos;
+        } catch (e2) {
+          debugPrint("High GPS acquisition failed, falling back to recent cached fix: $e2");
+          return freshLastKnown;
+        }
       }
     } catch (e) {
       debugPrint("Error fetching device GPS position: $e");
@@ -148,6 +163,8 @@ class ApiService {
     List<double>? faceEmbedding,
     String? faceModelVersion,
     int? livenessFrames,
+    bool livenessVerified = false,
+    String? livenessType,
   }) async {
     final headers = await _headers();
     final battery = await getDeviceBatteryLevel();
@@ -166,6 +183,8 @@ class ApiService {
       if (faceEmbedding != null) req.fields['face_embedding'] = jsonEncode(faceEmbedding);
       if (faceModelVersion != null) req.fields['face_model_version'] = faceModelVersion;
       if (livenessFrames != null) req.fields['liveness_frames'] = livenessFrames.toString();
+      req.fields['liveness_verified'] = livenessVerified ? '1' : '0';
+      if (livenessType != null && livenessType.isNotEmpty) req.fields['liveness_type'] = livenessType;
       req.files.add(await http.MultipartFile.fromPath('photo', photoPath));
 
       var streamedRes = await req.send();
@@ -191,6 +210,8 @@ class ApiService {
           if (faceEmbedding != null) 'face_embedding': faceEmbedding,
           if (faceModelVersion != null) 'face_model_version': faceModelVersion,
           if (livenessFrames != null) 'liveness_frames': livenessFrames,
+          'liveness_verified': livenessVerified,
+          if (livenessType != null && livenessType.isNotEmpty) 'liveness_type': livenessType,
         }),
       );
       try {
@@ -207,7 +228,9 @@ class ApiService {
     required double lng,
     required List<double> faceEmbedding,
     required String faceModelVersion,
-    int livenessFrames = 2,
+    int livenessFrames = 3,
+    bool livenessVerified = false,
+    String? livenessType,
   }) async {
     return punchAttendance(
       type: 'in', // Backend auto-toggles IN/OUT for recognized staff
@@ -219,6 +242,8 @@ class ApiService {
       faceEmbedding: faceEmbedding,
       faceModelVersion: faceModelVersion,
       livenessFrames: livenessFrames,
+      livenessVerified: livenessVerified,
+      livenessType: livenessType,
     );
   }
 
@@ -605,7 +630,7 @@ class ApiService {
     return jsonDecode(res.body);
   }
 
-  static Future<Map<String, dynamic>> postTaskReply(int taskId, String message, {String? attachmentPath, List<String>? attachmentPaths}) async {
+  static Future<Map<String, dynamic>> postTaskReply(int taskId, String message, {String? status, String? attachmentPath, List<String>? attachmentPaths}) async {
     final headers = await _headers();
     final paths = <String>[];
     if (attachmentPaths != null && attachmentPaths.isNotEmpty) {
@@ -618,6 +643,9 @@ class ApiService {
       var req = http.MultipartRequest('POST', Uri.parse('$baseUrl/tasks/$taskId/reply'));
       headers.forEach((k, v) => req.headers[k] = v);
       req.fields['message'] = message;
+      if (status != null && status.isNotEmpty) {
+        req.fields['status'] = status;
+      }
       for (var p in paths) {
         req.files.add(await http.MultipartFile.fromPath('reply_attachments[]', p));
       }
@@ -630,6 +658,7 @@ class ApiService {
         headers: headers,
         body: jsonEncode({
           'message': message,
+          if (status != null && status.isNotEmpty) 'status': status,
         }),
       );
       return jsonDecode(res.body);
