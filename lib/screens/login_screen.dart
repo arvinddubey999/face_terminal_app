@@ -134,7 +134,7 @@ class _LoginScreenState extends State<LoginScreen> {
           await ApiService.saveFcmToken(token);
           await ApiService.registerFcmToken(token, userId: user.id);
           try {
-            await messaging.subscribeToTopic('attendance');
+            await messaging.unsubscribeFromTopic('attendance');
             await messaging.subscribeToTopic('tasks');
             await messaging.subscribeToTopic('user_${user.id}');
           } catch (_) {}
@@ -157,7 +157,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 await ApiService.saveFcmToken(retryToken);
                 await ApiService.registerFcmToken(retryToken, userId: user.id);
                 try {
-                  await messaging.subscribeToTopic('attendance');
+                  await messaging.unsubscribeFromTopic('attendance');
                   await messaging.subscribeToTopic('tasks');
                   await messaging.subscribeToTopic('user_${user.id}');
                 } catch (_) {}

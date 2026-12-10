@@ -1,7 +1,9 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import '../services/api_service.dart';
+import '../services/face_recognition_service.dart';
 
 class EditProfileScreen extends StatefulWidget {
   final Map<String, dynamic> employee;
@@ -79,6 +81,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   List<Map<String, dynamic>> _faceImages = [];
   bool _loadingFaceImages = false;
+  int _embeddingsCount = 0;
+  int _pendingSyncCount = 0;
 
   Future<void> _loadFaceImages() async {
     final empId = widget.employee['id'] ?? widget.employee['user_id'];
@@ -91,6 +95,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         if (mounted) {
           setState(() {
             _faceImages = List<Map<String, dynamic>>.from(res['face_images']);
+            _embeddingsCount = int.tryParse(res['embeddings_count']?.toString() ?? '0') ?? 0;
+            _pendingSyncCount = int.tryParse(res['pending_sync_count']?.toString() ?? '0') ?? 0;
           });
         }
       }
@@ -185,11 +191,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     try {
       final XFile? photo = await _picker.pickImage(
         source: ImageSource.camera,
+        preferredCameraDevice: CameraDevice.front,
         imageQuality: 85,
         maxWidth: 900,
       );
       if (photo == null) return;
-      await _uploadFaceFilePaths([photo.path]);
+      await _uploadFaceFilePaths([photo.path], source: 'mobile_camera');
     } catch (e) {
       debugPrint("Camera error: $e");
     }
@@ -202,28 +209,65 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         maxWidth: 900,
       );
       if (photos.isEmpty) return;
-      await _uploadFaceFilePaths(photos.map((p) => p.path).toList());
+      await _uploadFaceFilePaths(photos.map((p) => p.path).toList(), source: 'mobile_gallery');
     } catch (e) {
       debugPrint("Gallery multi-pick error: $e");
     }
   }
 
-  Future<void> _uploadFaceFilePaths(List<String> paths) async {
+  Future<void> _uploadFaceFilePaths(List<String> paths, {String source = 'mobile_gallery'}) async {
     final empId = widget.employee['id'] ?? widget.employee['user_id'];
     final int? userId = empId != null ? int.tryParse(empId.toString()) : null;
 
     setState(() => _loadingFaceImages = true);
     try {
+      final List<String> validPaths = [];
+      final List<List<double>> embeddings = [];
+      final List<double> qualityScores = [];
+      final List<String> rejectedReasons = [];
+
+      for (final path in paths) {
+        final extRes = await FaceRecognitionService.instance.extractFaceEmbedding(
+          path,
+          requireSharp: false,
+          requireOpenEyes: false,
+        );
+        if (extRes.success && extRes.embedding != null) {
+          validPaths.add(path);
+          embeddings.add(extRes.embedding!);
+          qualityScores.add(extRes.qualityScore ?? 0.0);
+        } else {
+          rejectedReasons.add(extRes.error ?? 'No clear face detected.');
+        }
+      }
+
+      if (validPaths.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(rejectedReasons.isNotEmpty ? rejectedReasons.first : 'No valid clear human face detected in selected photo(s).'),
+              backgroundColor: const Color(0xFFDC2626),
+            ),
+          );
+        }
+        return;
+      }
+
       final res = await ApiService.uploadFaceImages(
-        filePaths: paths,
+        filePaths: validPaths,
         userId: userId,
+        embeddings: embeddings,
+        modelVersion: FaceRecognitionService.modelVersion,
+        qualityScores: qualityScores,
+        source: source,
       );
 
       if (res['success'] == true) {
         if (mounted) {
+          final warn = rejectedReasons.isNotEmpty ? ' (${rejectedReasons.length} skipped: blurry/no face)' : '';
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('${paths.length} face reference ${paths.length > 1 ? "images" : "image"} uploaded ✔️'),
+              content: Text('${validPaths.length} AI face vector(s) enrolled ✔️$warn'),
               backgroundColor: const Color(0xFF166534),
             ),
           );
@@ -239,7 +283,97 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error uploading face images: $e'), backgroundColor: const Color(0xFFDC2626)),
+          SnackBar(content: Text('Error enrolling face images: $e'), backgroundColor: const Color(0xFFDC2626)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingFaceImages = false);
+    }
+  }
+
+  Future<void> _syncPendingFaceEmbeddingsForEmployee() async {
+    final empId = widget.employee['id'] ?? widget.employee['user_id'];
+    final int? userId = empId != null ? int.tryParse(empId.toString()) : null;
+    if (userId == null) return;
+
+    setState(() => _loadingFaceImages = true);
+    try {
+      final pendingRes = await ApiService.getPendingFaceEmbeddings(userId: userId);
+      final List<dynamic> pending = pendingRes['pending'] ?? [];
+      if (pending.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('All face photos are already synced with AI vectors ✔️'), backgroundColor: Color(0xFF166534)),
+          );
+        }
+        await _loadFaceImages();
+        return;
+      }
+
+      final List<Map<String, dynamic>> items = [];
+      int skipped = 0;
+
+      for (final p in pending) {
+        final String imageUrl = (p['image_url'] ?? '').toString();
+        final int? faceImgId = int.tryParse(p['face_image_id']?.toString() ?? '');
+        if (imageUrl.isEmpty || faceImgId == null) continue;
+
+        try {
+          final httpRes = await http.get(Uri.parse(imageUrl));
+          if (httpRes.statusCode != 200) {
+            skipped++;
+            continue;
+          }
+          final tmpFile = File('${Directory.systemTemp.path}/sync_face_$faceImgId.jpg');
+          await tmpFile.writeAsBytes(httpRes.bodyBytes, flush: true);
+
+          final extRes = await FaceRecognitionService.instance.extractFaceEmbedding(
+            tmpFile.path,
+            requireSharp: false,
+            requireOpenEyes: false,
+          );
+          try {
+            await tmpFile.delete();
+          } catch (_) {}
+
+          if (extRes.success && extRes.embedding != null) {
+            items.add({
+              'face_image_id': faceImgId,
+              'embedding': extRes.embedding,
+              'quality_score': extRes.qualityScore,
+            });
+          } else {
+            skipped++;
+          }
+        } catch (_) {
+          skipped++;
+        }
+      }
+
+      if (items.isNotEmpty) {
+        await ApiService.storeFaceEmbeddings(
+          userId: userId,
+          modelVersion: FaceRecognitionService.modelVersion,
+          items: items,
+          source: 'admin_sync',
+        );
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(items.isNotEmpty
+                ? 'Synced ${items.length} AI face vector(s) ✔️${skipped > 0 ? " ($skipped poor-quality photos skipped — please re-upload clear photos)" : ""}'
+                : 'Could not extract faces from pending photos ($skipped unclear/multiple faces). Please upload clear front photos.'),
+            backgroundColor: items.isNotEmpty ? const Color(0xFF166534) : const Color(0xFFD97706),
+          ),
+        );
+      }
+      await _loadFaceImages();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Sync failed: $e'), backgroundColor: const Color(0xFFDC2626)),
         );
       }
     } finally {
@@ -348,9 +482,49 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Upload multiple photos of the staff member face for accurate AI biometric verification during attendance check-in.',
+            'Upload 2-3 clear front-facing photos (different lighting/angles) for MobileFaceNet AI verification.',
             style: TextStyle(color: Colors.white54, fontSize: 11),
           ),
+          if (_faceImages.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: _pendingSyncCount > 0 ? const Color(0xFFD97706).withOpacity(0.18) : const Color(0xFF16A34A).withOpacity(0.18),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: _pendingSyncCount > 0 ? const Color(0xFFD97706) : const Color(0xFF16A34A)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      _pendingSyncCount > 0
+                          ? '$_pendingSyncCount photo(s) pending AI vector sync ($_embeddingsCount active)'
+                          : '$_embeddingsCount AI biometric vector(s) active ✓',
+                      style: TextStyle(
+                        color: _pendingSyncCount > 0 ? const Color(0xFFFBBF24) : const Color(0xFF4ADE80),
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  if (_pendingSyncCount > 0)
+                    InkWell(
+                      onTap: _loadingFaceImages ? null : _syncPendingFaceEmbeddingsForEmployee,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD97706),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text('Sync Now', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           if (_loadingFaceImages)
             const Padding(
@@ -400,6 +574,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 itemBuilder: (ctx, index) {
                   final img = _faceImages[index];
                   final int? imgId = int.tryParse(img['id'].toString());
+                  final bool hasEmbedding = img['has_embedding'] == true;
                   String imgUrl = (img['url'] ?? '').toString();
                   if (imgUrl.isEmpty && img['path'] != null) {
                     final base = ApiService.baseUrl.replaceAll('/api', '');
@@ -413,7 +588,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                         height: 76,
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.white24),
+                          border: Border.all(color: hasEmbedding ? const Color(0xFF22C55E) : const Color(0xFFF59E0B), width: 1.5),
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(8),
@@ -426,6 +601,21 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                                   ),
                                 )
                               : const Center(child: Icon(Icons.image, color: Colors.white38, size: 24)),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 3,
+                        left: 3,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: (hasEmbedding ? const Color(0xFF16A34A) : const Color(0xFFD97706)).withOpacity(0.9),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            hasEmbedding ? 'AI' : 'Sync',
+                            style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                          ),
                         ),
                       ),
                       Positioned(

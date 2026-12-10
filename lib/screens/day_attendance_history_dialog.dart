@@ -71,6 +71,37 @@ class _DayAttendanceHistoryDialogState extends State<DayAttendanceHistoryDialog>
   void initState() {
     super.initState();
     _punchesList = List.from(widget.punches);
+    _sortPunches();
+  }
+
+  void _sortPunches() {
+    _punchesList.sort((a, b) {
+      DateTime? dtA;
+      DateTime? dtB;
+      if (a['at'] != null) dtA = DateTime.tryParse(a['at'].toString());
+      if (b['at'] != null) dtB = DateTime.tryParse(b['at'].toString());
+      if (dtA != null && dtB != null) {
+        return dtB.compareTo(dtA); // Descending: latest punch on top
+      }
+      final tA = _parseTimeStr(a['time']?.toString() ?? '');
+      final tB = _parseTimeStr(b['time']?.toString() ?? '');
+      return tB.compareTo(tA);
+    });
+  }
+
+  int _parseTimeStr(String t) {
+    if (t.isEmpty) return 0;
+    try {
+      final parts = t.trim().split(RegExp(r'[:\s]'));
+      if (parts.length >= 2) {
+        int hour = int.parse(parts[0]);
+        int minute = int.parse(parts[1]);
+        if (t.toUpperCase().contains('PM') && hour < 12) hour += 12;
+        if (t.toUpperCase().contains('AM') && hour == 12) hour = 0;
+        return hour * 60 + minute;
+      }
+    } catch (_) {}
+    return 0;
   }
 
   void _showZoomImage(String url) {

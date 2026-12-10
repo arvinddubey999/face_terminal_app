@@ -346,6 +346,7 @@ class _TasksScreenState extends State<TasksScreen> {
                               _selectedCategoryId = null;
                               _selectedDeptId = null;
                               _selectedUserId = null;
+                              _selectedFromUserId = null;
                             });
                             setState(() {
                               _selectedPriority = 'all';
@@ -353,6 +354,7 @@ class _TasksScreenState extends State<TasksScreen> {
                               _selectedCategoryId = null;
                               _selectedDeptId = null;
                               _selectedUserId = null;
+                              _selectedFromUserId = null;
                             });
                             _loadTasks();
                             Navigator.pop(ctx);

@@ -1,20 +1,26 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:camera/camera.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/user_model.dart';
 import '../services/api_service.dart';
+import '../services/face_recognition_service.dart';
 import '../services/tts_service.dart';
 
 class AttendanceScanScreen extends StatefulWidget {
   final UserModel user;
   final String initialType; // in or out
   final int? targetEmployeeId; // Set when manager punches for staff
+  final bool autoDetect; // True when AI Auto-Detect Staff mode is explicitly launched
 
   const AttendanceScanScreen({
     super.key,
     required this.user,
     required this.initialType,
     this.targetEmployeeId,
+    this.autoDetect = false,
   });
 
   @override
@@ -37,6 +43,12 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
   Map<String, dynamic>? _detectedEmployee;
   final ImagePicker _picker = ImagePicker();
 
+  List<CameraDescription> _availableCameras = [];
+  CameraController? _cameraController;
+  bool _isCameraInitialized = false;
+  bool _isTakingPhoto = false;
+  Timer? _autoCaptureTimer;
+
   late AnimationController _animCtrl;
   late Animation<double> _scanAnimation;
 
@@ -48,13 +60,19 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
 
     final bool isManagerOrCanMark = widget.user.isManager || widget.user.canMarkOthers;
     if (isManagerOrCanMark) {
-      if (widget.targetEmployeeId != null && widget.targetEmployeeId != widget.user.id) {
+      if (widget.autoDetect) {
+        // Manager / Authorized Staff AI Auto-Detect Staff Mode
+        _selectedEmployeeId = null;
+        _isFrontCamera = false;
+        _autoDetectStaff = true;
+        _faceStatusText = 'Align staff face inside circle to auto-detect...';
+      } else if (widget.targetEmployeeId != null && widget.targetEmployeeId != widget.user.id) {
         // Manager punching for a specific selected staff member
         _selectedEmployeeId = widget.targetEmployeeId;
         _isFrontCamera = false;
         _autoDetectStaff = false;
       } else {
-        // Manager punching for self: ALWAYS self by default, front camera!
+        // Punching for self: ALWAYS self by default, front camera!
         _selectedEmployeeId = null;
         _isFrontCamera = true;
         _autoDetectStaff = false;
@@ -75,16 +93,87 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
       CurvedAnimation(parent: _animCtrl, curve: Curves.easeInOut),
     );
 
-    // Prompt camera capture on screen open
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _capturePhotoAndVerify();
-    });
+    // Initialize on-device ML Kit + MobileFaceNet + live camera inside circle
+    FaceRecognitionService.instance.initialize();
+    _initCamera();
   }
 
   @override
   void dispose() {
+    _autoCaptureTimer?.cancel();
+    _cameraController?.dispose();
     _animCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _initCamera() async {
+    try {
+      _availableCameras = await availableCameras();
+      if (_availableCameras.isEmpty) {
+        setState(() {
+          _faceStatusText = 'No camera found on device';
+        });
+        return;
+      }
+
+      final targetDirection = _isFrontCamera ? CameraLensDirection.front : CameraLensDirection.back;
+      final cam = _availableCameras.firstWhere(
+        (c) => c.lensDirection == targetDirection,
+        orElse: () => _availableCameras.first,
+      );
+
+      _cameraController = CameraController(
+        cam,
+        ResolutionPreset.high,
+        enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.jpeg,
+      );
+
+      await _cameraController!.initialize();
+      try {
+        await _cameraController!.lockCaptureOrientation(DeviceOrientation.portraitUp);
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _isCameraInitialized = true;
+          _faceStatusText = 'Align your face inside the circle...';
+        });
+
+        // Trigger auto-capture after 1.8s of camera live streaming
+        _startAutoCaptureTimer();
+      }
+    } catch (e) {
+      debugPrint("Camera init error: $e");
+      if (mounted) {
+        setState(() {
+          _isCameraInitialized = false;
+          _faceStatusText = 'Camera live feed unavailable. Tap to scan.';
+        });
+      }
+    }
+  }
+
+  void _startAutoCaptureTimer() {
+    _autoCaptureTimer?.cancel();
+    _autoCaptureTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (mounted && !_isScanning && !_faceVerified && _capturedImage == null && _isCameraInitialized) {
+        _capturePhotoAndVerify();
+      }
+    });
+  }
+
+  Future<void> _toggleCamera() async {
+    _autoCaptureTimer?.cancel();
+    setState(() {
+      _isFrontCamera = !_isFrontCamera;
+      _capturedImage = null;
+      _isCameraInitialized = false;
+      _faceVerified = false;
+      _errorMessage = null;
+    });
+    await _cameraController?.dispose();
+    _cameraController = null;
+    await _initCamera();
   }
 
   void _loadTeam() async {
@@ -161,12 +250,13 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
                           setState(() {
                             _autoDetectStaff = true;
                             _selectedEmployeeId = null;
-                            _isFrontCamera = false;
                             _capturedImage = null;
                             _detectedEmployee = null;
+                            _faceVerified = false;
+                            _faceStatusText = 'Align face inside circle to auto-detect staff...';
                           });
                           Navigator.pop(ctx);
-                          _capturePhotoAndVerify();
+                          _startAutoCaptureTimer();
                         },
                       ),
                       const Divider(color: Colors.white12),
@@ -179,16 +269,22 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
                         ),
                         title: Text('Self (${widget.user.name})',
                             style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                        onTap: () {
+                        onTap: () async {
+                          final needSwitch = !_isFrontCamera;
                           setState(() {
                             _autoDetectStaff = false;
                             _selectedEmployeeId = null;
-                            _isFrontCamera = true;
                             _capturedImage = null;
                             _detectedEmployee = null;
+                            _faceVerified = false;
+                            _faceStatusText = 'Align your face inside the circle...';
                           });
                           Navigator.pop(ctx);
-                          _capturePhotoAndVerify();
+                          if (needSwitch) {
+                            await _toggleCamera();
+                          } else {
+                            _startAutoCaptureTimer();
+                          }
                         },
                       ),
                       const Divider(color: Colors.white12),
@@ -215,12 +311,13 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
                               setState(() {
                                 _autoDetectStaff = false;
                                 _selectedEmployeeId = e['id'];
-                                _isFrontCamera = false;
                                 _capturedImage = null;
                                 _detectedEmployee = null;
+                                _faceVerified = false;
+                                _faceStatusText = 'Align ${e['name']}\'s face inside circle...';
                               });
                               Navigator.pop(ctx);
-                              _capturePhotoAndVerify();
+                              _startAutoCaptureTimer();
                             },
                           )),
                     ],
@@ -235,34 +332,138 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
   }
 
   Future<void> _capturePhotoAndVerify() async {
+    if (_isTakingPhoto || _isScanning || _faceVerified) return;
+    _autoCaptureTimer?.cancel();
+
     setState(() {
       _errorMessage = null;
       _greetingMessage = null;
-      _faceVerified = false;
       _isScanning = true;
-      _faceStatusText = 'Align your face inside the circle...';
+      _isTakingPhoto = true;
+      _faceStatusText = 'Detecting & verifying face with on-device AI...';
     });
 
-    try {
-      final cameraDevice = _isFrontCamera ? CameraDevice.front : CameraDevice.rear;
-      final XFile? image = await _picker.pickImage(
-        source: ImageSource.camera,
-        preferredCameraDevice: cameraDevice,
-        imageQuality: 75,
-        maxWidth: 900,
-      );
+    String? photoPath;
+    String? compactUploadPath;
+    List<double>? verifiedEmbedding;
 
-      if (image == null) {
+    try {
+      if (_cameraController != null && _cameraController!.value.isInitialized) {
+        // Capture 2 consecutive frames (~220ms apart) for stability & basic liveness consistency
+        final xfile1 = await _cameraController!.takePicture();
+        photoPath = xfile1.path;
+
+        setState(() {
+          _capturedImage = File(photoPath!);
+          _faceStatusText = 'Validating face quality & extracting AI embedding...';
+        });
+
+        final res1 = await FaceRecognitionService.instance.extractFaceEmbedding(
+          photoPath,
+          requireSharp: true,
+          requireOpenEyes: true,
+          createCompactUploadPhoto: true,
+        );
+
+        if (!res1.success || res1.embedding == null) {
+          setState(() {
+            _isScanning = false;
+            _isTakingPhoto = false;
+            _faceVerified = false;
+            _capturedImage = null;
+            _errorMessage = res1.error ?? 'No clear face detected. Align face inside the circle.';
+            _faceStatusText = 'Tap "Scan Face Now" to retry';
+          });
+          return;
+        }
+
+        await Future.delayed(const Duration(milliseconds: 220));
+        final xfile2 = await _cameraController!.takePicture();
+        final res2 = await FaceRecognitionService.instance.extractFaceEmbedding(
+          xfile2.path,
+          requireSharp: true,
+          requireOpenEyes: true,
+        );
+        try {
+          await File(xfile2.path).delete();
+        } catch (_) {}
+
+        if (!res2.success || res2.embedding == null) {
+          setState(() {
+            _isScanning = false;
+            _isTakingPhoto = false;
+            _faceVerified = false;
+            _capturedImage = null;
+            _errorMessage = res2.error ?? 'Hold steady so two consistent frames can be verified.';
+            _faceStatusText = 'Tap "Scan Face Now" to retry';
+          });
+          return;
+        }
+
+        final frameConsistency = FaceRecognitionService.cosineSimilarity(
+          res1.embedding!,
+          res2.embedding!,
+        );
+        if (frameConsistency < 0.78) {
+          setState(() {
+            _isScanning = false;
+            _isTakingPhoto = false;
+            _faceVerified = false;
+            _capturedImage = null;
+            _errorMessage = 'Face moved too quickly between frames. Hold steady and retry.';
+            _faceStatusText = 'Tap "Scan Face Now" to retry';
+          });
+          return;
+        }
+
+        verifiedEmbedding = FaceRecognitionService.averageAndNormalize([
+          res1.embedding!,
+          res2.embedding!,
+        ]);
+        compactUploadPath = res1.compactPhotoPath ?? photoPath;
+      } else {
+        // Fallback to ImagePicker if camera controller is unavailable
+        final cameraDevice = _isFrontCamera ? CameraDevice.front : CameraDevice.rear;
+        final XFile? image = await _picker.pickImage(
+          source: ImageSource.camera,
+          preferredCameraDevice: cameraDevice,
+          imageQuality: 80,
+          maxWidth: 900,
+        );
+        if (image != null) {
+          photoPath = image.path;
+          final res1 = await FaceRecognitionService.instance.extractFaceEmbedding(
+            photoPath,
+            requireSharp: true,
+            requireOpenEyes: true,
+            createCompactUploadPhoto: true,
+          );
+          if (!res1.success || res1.embedding == null) {
+            setState(() {
+              _isScanning = false;
+              _isTakingPhoto = false;
+              _faceVerified = false;
+              _capturedImage = null;
+              _errorMessage = res1.error ?? 'No clear face detected in photo.';
+            });
+            return;
+          }
+          verifiedEmbedding = res1.embedding;
+          compactUploadPath = res1.compactPhotoPath ?? photoPath;
+        }
+      }
+
+      if (photoPath == null || verifiedEmbedding == null) {
         setState(() {
           _isScanning = false;
-          _faceStatusText = 'Face capture cancelled. Tap "Scan Face" to try again.';
+          _isTakingPhoto = false;
+          _faceStatusText = 'Align your face inside the circle to mark attendance';
         });
         return;
       }
 
       setState(() {
-        _capturedImage = File(image.path);
-        _faceStatusText = 'Fetching GPS location & verifying face with AI...';
+        _faceStatusText = 'Matching AI embedding & fetching GPS location...';
       });
 
       // Get real GPS coordinates from device (falls back to office coords if GPS is unavailable)
@@ -281,25 +482,34 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
       Map<String, dynamic> res;
 
       if (_autoDetectStaff) {
-        // Manager Mode: AI auto-detects staff from registered face images
+        // Manager Mode: AI auto-detects staff from verified MobileFaceNet embedding
         res = await ApiService.recognizeAndPunch(
-          photoPath: image.path,
+          photoPath: compactUploadPath,
           lat: punchLat,
           lng: punchLng,
+          faceEmbedding: verifiedEmbedding,
+          faceModelVersion: FaceRecognitionService.modelVersion,
+          livenessFrames: 2,
         );
       } else {
-        // Specific staff or Self attendance: verify against registered profile
+        // Specific staff or Self attendance: verify embedding against registered employee profile
         res = await ApiService.punchAttendance(
           type: _type,
           lat: punchLat,
           lng: punchLng,
           faceDetected: true,
           employeeId: _selectedEmployeeId,
-          photoPath: image.path,
+          photoPath: compactUploadPath,
+          faceEmbedding: verifiedEmbedding,
+          faceModelVersion: FaceRecognitionService.modelVersion,
+          livenessFrames: 2,
         );
       }
 
-      setState(() => _isScanning = false);
+      setState(() {
+        _isScanning = false;
+        _isTakingPhoto = false;
+      });
 
       if (res['punch'] != null) {
         final speakMsg = res['speak'] ?? res['greeting'] ?? 'Attendance marked successfully!';
@@ -317,24 +527,27 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
         // Voice Greeting
         await TtsService.speak(speakMsg);
 
-        // Auto close after 2.8 seconds on success
-        await Future.delayed(const Duration(milliseconds: 2800));
+        // Auto close after 2.5 seconds on success
+        await Future.delayed(const Duration(milliseconds: 2500));
         if (mounted) {
           Navigator.pop(context, true);
         }
       } else {
-        final err = res['message'] ?? 'Face not recognized with Edit Staff Member AI Selfie Verification image.';
+        final err = res['message'] ?? 'Unknown or unmatched face! Attendance was not marked.';
         setState(() {
           _faceVerified = false;
           _errorMessage = err;
+          _capturedImage = null; // Resume live camera feed for retry
         });
         await TtsService.speak('Face not recognized');
       }
     } catch (e) {
       setState(() {
         _isScanning = false;
+        _isTakingPhoto = false;
         _faceVerified = false;
         _errorMessage = 'Error during face verification: $e';
+        _capturedImage = null;
       });
     }
   }
@@ -381,13 +594,7 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
               _isFrontCamera ? Icons.camera_front : Icons.camera_rear,
               color: const Color(0xFF38BDF8),
             ),
-            onPressed: () {
-              setState(() {
-                _isFrontCamera = !_isFrontCamera;
-                _capturedImage = null;
-              });
-              _capturePhotoAndVerify();
-            },
+            onPressed: _isScanning ? null : _toggleCamera,
           ),
           IconButton(
             tooltip: 'Retry Scan',
@@ -396,8 +603,9 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
               setState(() {
                 _capturedImage = null;
                 _detectedEmployee = null;
+                _errorMessage = null;
               });
-              _capturePhotoAndVerify();
+              _startAutoCaptureTimer();
             },
           ),
         ],
@@ -504,19 +712,37 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
                                       height: 246,
                                       fit: BoxFit.cover,
                                     )
+                                  else if (_isCameraInitialized && _cameraController != null && _cameraController!.value.isInitialized)
+                                    SizedBox(
+                                      width: 246,
+                                      height: 246,
+                                      child: ClipRect(
+                                        child: OverflowBox(
+                                          alignment: Alignment.center,
+                                          child: FittedBox(
+                                            fit: BoxFit.cover,
+                                            child: SizedBox(
+                                              width: _cameraController!.value.previewSize?.height ?? 246,
+                                              height: _cameraController!.value.previewSize?.width ?? 246,
+                                              child: CameraPreview(_cameraController!),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    )
                                   else
                                     Column(
                                       mainAxisAlignment: MainAxisAlignment.center,
                                       children: [
-                                        Icon(
-                                          Icons.face_retouching_natural,
-                                          size: 110,
-                                          color: Colors.white.withOpacity(0.35),
+                                        const SizedBox(
+                                          width: 32,
+                                          height: 32,
+                                          child: CircularProgressIndicator(color: Color(0xFF38BDF8), strokeWidth: 3),
                                         ),
-                                        const SizedBox(height: 8),
+                                        const SizedBox(height: 10),
                                         Text(
-                                          'Place face here',
-                                          style: TextStyle(color: Colors.white.withOpacity(0.5), fontSize: 12),
+                                          'Starting camera...',
+                                          style: TextStyle(color: Colors.white.withOpacity(0.7), fontSize: 12),
                                         ),
                                       ],
                                     ),

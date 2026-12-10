@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/user_model.dart';
 import '../services/api_service.dart';
+import '../services/face_recognition_service.dart';
 import 'attendance_scan_screen.dart';
 import 'attendance_calendar_dialog.dart';
 import 'employee_detail_screen.dart';
 import 'edit_profile_screen.dart';
+import 'company_holidays_screen.dart';
 import 'tasks_screen.dart';
 import 'leave_request_screen.dart';
 import 'login_screen.dart';
@@ -72,7 +76,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ApiService.registerFcmToken(newToken, userId: widget.user.id);
         }
       });
-      await messaging.subscribeToTopic('attendance');
+      await messaging.unsubscribeFromTopic('attendance');
       await messaging.subscribeToTopic('tasks');
       await messaging.subscribeToTopic('user_${widget.user.id}');
 
@@ -85,7 +89,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             if (retryToken != null && retryToken.isNotEmpty) {
               await ApiService.saveFcmToken(retryToken);
               await ApiService.registerFcmToken(retryToken, userId: widget.user.id);
-              await messaging.subscribeToTopic('attendance');
+              await messaging.unsubscribeFromTopic('attendance');
               await messaging.subscribeToTopic('tasks');
               await messaging.subscribeToTopic('user_${widget.user.id}');
               break;
@@ -433,6 +437,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.dispose();
   }
 
+  String _getGreeting() {
+    final hour = DateTime.now().hour;
+    if (hour < 12) {
+      return 'Good morning.';
+    } else if (hour < 17) {
+      return 'Good afternoon.';
+    } else {
+      return 'Good evening.';
+    }
+  }
+
   List<Widget> _getTabScreens() {
     final canTasks = widget.user.canViewTasks;
     if (widget.user.canAccessStaffTab) {
@@ -639,9 +654,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Text('Staff Attendance Punch', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                      IconButton(
-                        icon: const Icon(Icons.close, color: Colors.white70),
-                        onPressed: () => Navigator.pop(ctx),
+                      Row(
+                        children: [
+                          TextButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _syncAllPendingStaffFaceEmbeddings();
+                            },
+                            icon: const Icon(Icons.sync, color: Color(0xFF38BDF8), size: 15),
+                            label: const Text('Sync AI Faces', style: TextStyle(color: Color(0xFF38BDF8), fontSize: 11, fontWeight: FontWeight.bold)),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, color: Colors.white70),
+                            onPressed: () => Navigator.pop(ctx),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -657,7 +684,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: Color(0xFF38BDF8)),
                     onTap: () {
                       Navigator.pop(ctx);
-                      _openScanScreen(nextAction, null);
+                      _openScanScreen(nextAction, null, autoDetect: true);
                     },
                   ),
                   const SizedBox(height: 8),
@@ -672,7 +699,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: Colors.white70),
                     onTap: () {
                       Navigator.pop(ctx);
-                      _openScanScreen(nextAction, widget.user.id);
+                      _openScanScreen(nextAction, widget.user.id, autoDetect: false);
                     },
                   ),
                   const SizedBox(height: 12),
@@ -764,7 +791,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  void _openScanScreen(String type, int? targetEmployeeId) async {
+  void _openScanScreen(String type, int? targetEmployeeId, {bool autoDetect = false}) async {
     final updated = await Navigator.push(
       context,
       MaterialPageRoute(
@@ -772,6 +799,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           user: widget.user,
           initialType: type,
           targetEmployeeId: targetEmployeeId,
+          autoDetect: autoDetect,
         ),
       ),
     );
@@ -780,6 +808,104 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _openPunchSelectorModal() {
     _showManagerEmployeePickerAndPunch('in');
+  }
+
+  Future<void> _syncAllPendingStaffFaceEmbeddings() async {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Checking pending staff face photos for AI sync...'), duration: Duration(seconds: 2)),
+    );
+
+    try {
+      final pendingRes = await ApiService.getPendingFaceEmbeddings();
+      final List<dynamic> pending = pendingRes['pending'] ?? [];
+      if (pending.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('All registered staff face photos already have active AI vectors ✔️'), backgroundColor: Color(0xFF166534)),
+          );
+        }
+        return;
+      }
+
+      // Group pending images by employee ID
+      final Map<int, List<Map<String, dynamic>>> byUser = {};
+      for (final p in pending) {
+        final uid = int.tryParse(p['user_id']?.toString() ?? '');
+        if (uid != null && p is Map<String, dynamic>) {
+          byUser.putIfAbsent(uid, () => []).add(p);
+        }
+      }
+
+      int syncedCount = 0;
+      int skippedCount = 0;
+
+      for (final entry in byUser.entries) {
+        final List<Map<String, dynamic>> items = [];
+        for (final p in entry.value) {
+          final String url = (p['image_url'] ?? '').toString();
+          final int? faceImgId = int.tryParse(p['face_image_id']?.toString() ?? '');
+          if (url.isEmpty || faceImgId == null) continue;
+
+          try {
+            final httpRes = await http.get(Uri.parse(url));
+            if (httpRes.statusCode != 200) {
+              skippedCount++;
+              continue;
+            }
+            final tmpFile = File('${Directory.systemTemp.path}/batch_face_$faceImgId.jpg');
+            await tmpFile.writeAsBytes(httpRes.bodyBytes, flush: true);
+
+            final extRes = await FaceRecognitionService.instance.extractFaceEmbedding(
+              tmpFile.path,
+              requireSharp: false,
+              requireOpenEyes: false,
+            );
+            try {
+              await tmpFile.delete();
+            } catch (_) {}
+
+            if (extRes.success && extRes.embedding != null) {
+              items.add({
+                'face_image_id': faceImgId,
+                'embedding': extRes.embedding,
+                'quality_score': extRes.qualityScore,
+              });
+            } else {
+              skippedCount++;
+            }
+          } catch (_) {
+            skippedCount++;
+          }
+        }
+
+        if (items.isNotEmpty) {
+          await ApiService.storeFaceEmbeddings(
+            userId: entry.key,
+            modelVersion: FaceRecognitionService.modelVersion,
+            items: items,
+            source: 'admin_sync',
+          );
+          syncedCount += items.length;
+        }
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('AI Sync Complete: $syncedCount vector(s) generated${skippedCount > 0 ? ", $skippedCount poor-quality photo(s) skipped" : ""} ✔️'),
+            backgroundColor: syncedCount > 0 ? const Color(0xFF166534) : const Color(0xFFD97706),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('AI sync error: $e'), backgroundColor: const Color(0xFFDC2626)),
+        );
+      }
+    }
   }
 
   // ==========================================
@@ -881,7 +1007,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
               const SizedBox(height: 14),
 
-              const Text('Good morning.', style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white)),
+              Text(_getGreeting(), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white)),
               const SizedBox(height: 14),
 
               // Attendance Statistics Card (Matching Screenshot 3 & 4)
@@ -1652,6 +1778,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       );
                     },
                   ),
+                  const Divider(color: Colors.white10, height: 1),
+                  _buildSettingsMenuItem(
+                    icon: Icons.beach_access,
+                    label: 'Company Holidays',
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => CompanyHolidaysScreen(user: widget.user),
+                        ),
+                      );
+                    },
+                  ),
                   // Security, Configurations, and Get Help & Support hidden per user request (preserved in code)
                   if (false) ...[
                     const Divider(color: Colors.white10, height: 1),
@@ -1699,23 +1838,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const SizedBox(height: 24),
 
-            // ADCodeNexus Branding & Website Link (Required by user request!)
-            InkWell(
-              onTap: () => _launchUrl('https://adcodenexus.com/'),
-              child: Column(
-                children: [
-                  _buildBrandLogoWidget(size: 40),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Powered by ADCodeNexus',
-                    style: TextStyle(color: Color(0xFF38BDF8), fontSize: 13, fontWeight: FontWeight.bold),
-                  ),
-                  const Text(
-                    'https://adcodenexus.com/',
-                    style: TextStyle(color: Colors.white38, fontSize: 11, decoration: TextDecoration.underline),
-                  ),
-                ],
-              ),
+            // Tulsi Group Branding & Official Logo
+            Column(
+              children: [
+                _buildBrandLogoWidget(size: 42),
+                const SizedBox(height: 6),
+                const Text(
+                  'Powered by Tulsi Group',
+                  style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold),
+                ),
+              ],
             ),
             const SizedBox(height: 20),
           ],
@@ -1747,28 +1879,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // Brand Logo Widget (ADCodeNexus)
+  // Official Tulsi Group Brand Logo Widget
   Widget _buildBrandLogoWidget({double size = 80}) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.code, size: size, color: const Color(0xFF38BDF8)),
-        const SizedBox(height: 4),
-        RichText(
-          text: const TextSpan(
-            children: [
-              TextSpan(
-                text: 'AD ',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: Color(0xFF38BDF8)),
-              ),
-              TextSpan(
-                text: 'CodeNexus',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
-              ),
-            ],
-          ),
-        ),
-      ],
+    return Image.asset(
+      'assets/images/tulsi_logo.png',
+      height: size,
+      fit: BoxFit.contain,
+      errorBuilder: (ctx, err, stack) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.business, size: size, color: const Color(0xFFD97706)),
+          const SizedBox(height: 4),
+          const Text('TULSI', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+        ],
+      ),
     );
   }
 

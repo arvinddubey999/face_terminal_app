@@ -132,10 +132,17 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     final String monthName = _getMonthName(_currentMonth.month);
     final String monthYearStr = '$monthName ${_currentMonth.year}';
 
+    final dynamic payableDays = _attendanceData?['payable_days'] ?? _attendanceData?['payable'] ?? 0;
     final int presentCount = _attendanceData?['present'] ?? 0;
     final int absentCount = _attendanceData?['absent'] ?? 0;
     final int halfCount = _attendanceData?['half'] ?? 0;
     final int leaveCount = _attendanceData?['leave'] ?? 0;
+    final int holidayCount = _attendanceData?['holiday'] ?? 0;
+    final int weekOffCount = _attendanceData?['week_off'] ?? 0;
+    final int wopCount = _attendanceData?['wop'] ?? 0;
+    final int hopCount = _attendanceData?['hop'] ?? 0;
+    final int lateCount = _attendanceData?['late'] ?? 0;
+    final int earlyCount = _attendanceData?['early'] ?? 0;
 
     return Scaffold(
       backgroundColor: const Color(0xFFD1FAE5), // Mint background matching SS 2
@@ -317,17 +324,24 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           ),
                           const SizedBox(height: 14),
 
-                          // Stat Counters Row (Present, Absent, Half Day, Casual Leave) matching SS 5
-                          Row(
-                            children: [
-                              _buildStatBox('Present', '$presentCount days', const Color(0xFF22C55E), 'present'),
-                              const SizedBox(width: 6),
-                              _buildStatBox('Absent', '$absentCount times', const Color(0xFFEF4444), 'absent'),
-                              const SizedBox(width: 6),
-                              _buildStatBox('Half Day', '$halfCount times', const Color(0xFF38BDF8), 'half'),
-                              const SizedBox(width: 6),
-                              _buildStatBox('Casual Leave', '$leaveCount times', const Color(0xFFF97316), 'leave'),
-                            ],
+                          // KPI Summary Badges matching Web Staff Profile (Requirement 6)
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                _buildStatCard('Payable Days', '$payableDays days', const Color(0xFF10B981), 'payable'),
+                                _buildStatCard('Present', '$presentCount days', const Color(0xFF22C55E), 'present'),
+                                _buildStatCard('Absent', '$absentCount times', const Color(0xFFEF4444), 'absent'),
+                                _buildStatCard('Half Day', '$halfCount times', const Color(0xFF0284C7), 'half'),
+                                _buildStatCard('Holiday', '$holidayCount times', const Color(0xFF0D9488), 'holiday'),
+                                _buildStatCard('Week Off', '$weekOffCount times', const Color(0xFF38BDF8), 'week_off'),
+                                _buildStatCard('WO-P', '$wopCount times', const Color(0xFF2563EB), 'wop'),
+                                _buildStatCard('H-P', '$hopCount times', const Color(0xFFDB2777), 'hop'),
+                                _buildStatCard('Late', '$lateCount times', const Color(0xFFD97706), 'late'),
+                                _buildStatCard('Early', '$earlyCount times', const Color(0xFF06B6D4), 'early'),
+                                _buildStatCard('Casual Leave', '$leaveCount times', const Color(0xFFF97316), 'leave'),
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 16),
 
@@ -434,17 +448,29 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         final String status = dayData['status'] ?? 'not_marked';
         final bool hasInNoOut = dayData['has_in_no_out'] == true;
 
-        // Combine all punches for history popup
+        // Combine all punches for history popup and sort latest on top
         final List<dynamic> allPunches = [];
         if (dayData['ins_list'] != null) allPunches.addAll(dayData['ins_list']);
         if (dayData['outs_list'] != null) allPunches.addAll(dayData['outs_list']);
+        allPunches.sort((a, b) {
+          DateTime? dtA = a['at'] != null ? DateTime.tryParse(a['at'].toString()) : null;
+          DateTime? dtB = b['at'] != null ? DateTime.tryParse(b['at'].toString()) : null;
+          if (dtA != null && dtB != null) return dtB.compareTo(dtA);
+          return 0;
+        });
 
         // Check active filter
         if (_filterStatus != null) {
-          if (_filterStatus == 'present' && !['present', 'late', 'wop'].contains(status)) return const SizedBox.shrink();
+          if (_filterStatus == 'payable' && !['present', 'late', 'wop', 'hop', 'holiday', 'week_off'].contains(status)) return const SizedBox.shrink();
+          if (_filterStatus == 'present' && !['present', 'late', 'wop', 'hop'].contains(status)) return const SizedBox.shrink();
           if (_filterStatus == 'absent' && status != 'absent') return const SizedBox.shrink();
-          if (_filterStatus == 'half' && !hasInNoOut) return const SizedBox.shrink();
-          if (_filterStatus == 'leave' && !['leave', 'holiday', 'week_off'].contains(status)) return const SizedBox.shrink();
+          if (_filterStatus == 'half' && !hasInNoOut && status != 'half_day') return const SizedBox.shrink();
+          if (_filterStatus == 'holiday' && status != 'holiday' && status != 'hop') return const SizedBox.shrink();
+          if (_filterStatus == 'week_off' && status != 'week_off' && status != 'wop') return const SizedBox.shrink();
+          if (_filterStatus == 'wop' && status != 'wop') return const SizedBox.shrink();
+          if (_filterStatus == 'hop' && status != 'hop') return const SizedBox.shrink();
+          if (_filterStatus == 'late' && status != 'late') return const SizedBox.shrink();
+          if (_filterStatus == 'leave' && status != 'leave') return const SizedBox.shrink();
         }
 
         // Color coding & Gradient for 50% Green 50% Red tile (Screenshot 2)
@@ -564,45 +590,46 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     );
   }
 
-  Widget _buildStatBox(String title, String count, Color accentCol, String filterKey) {
+  Widget _buildStatCard(String title, String count, Color accentCol, String filterKey) {
     final isSelected = _filterStatus == filterKey;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () {
-          setState(() {
-            _filterStatus = isSelected ? null : filterKey;
-          });
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-          decoration: BoxDecoration(
-            color: const Color(0xFF181F2E),
-            borderRadius: BorderRadius.circular(8),
-            border: Border(
-              left: BorderSide(color: accentCol, width: 3.5),
-              top: BorderSide(color: isSelected ? accentCol : Colors.white12),
-              right: BorderSide(color: isSelected ? accentCol : Colors.white12),
-              bottom: BorderSide(color: isSelected ? accentCol : Colors.white12),
+    return GestureDetector(
+      onTap: () {
+        setState(() {
+          _filterStatus = isSelected ? null : filterKey;
+        });
+      },
+      child: Container(
+        width: 105,
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF181F2E),
+          borderRadius: BorderRadius.circular(10),
+          border: Border(
+            left: BorderSide(color: accentCol, width: 4),
+            top: BorderSide(color: isSelected ? accentCol : Colors.white12),
+            right: BorderSide(color: isSelected ? accentCol : Colors.white12),
+            bottom: BorderSide(color: isSelected ? accentCol : Colors.white12),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 10, color: Colors.white70, fontWeight: FontWeight.w500),
             ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10, color: Colors.white70, fontWeight: FontWeight.w500),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                count,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-            ],
-          ),
+            const SizedBox(height: 3),
+            Text(
+              count,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+          ],
         ),
       ),
     );

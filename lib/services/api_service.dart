@@ -145,10 +145,13 @@ class ApiService {
     int? employeeId, // For Manager/Admin punching staff
     String? photoPath,
     bool autoDetect = false,
+    List<double>? faceEmbedding,
+    String? faceModelVersion,
+    int? livenessFrames,
   }) async {
     final headers = await _headers();
     final battery = await getDeviceBatteryLevel();
-    
+
     if (photoPath != null && photoPath.isNotEmpty) {
       var req = http.MultipartRequest('POST', Uri.parse('$baseUrl/attendance/punch'));
       headers.forEach((k, v) => req.headers[k] = v);
@@ -157,9 +160,12 @@ class ApiService {
       req.fields['lng'] = lng.toString();
       req.fields['face_detected'] = faceDetected ? '1' : '0';
       if (locationText != null && locationText.isNotEmpty) req.fields['location_text'] = locationText;
-      if (employeeId != null) req.fields['employee_id'] = employeeId.toString();
+      if (employeeId != null && !autoDetect) req.fields['employee_id'] = employeeId.toString();
       if (autoDetect) req.fields['auto_detect'] = '1';
       if (battery != null) req.fields['battery'] = battery.toString();
+      if (faceEmbedding != null) req.fields['face_embedding'] = jsonEncode(faceEmbedding);
+      if (faceModelVersion != null) req.fields['face_model_version'] = faceModelVersion;
+      if (livenessFrames != null) req.fields['liveness_frames'] = livenessFrames.toString();
       req.files.add(await http.MultipartFile.fromPath('photo', photoPath));
 
       var streamedRes = await req.send();
@@ -179,9 +185,12 @@ class ApiService {
           'lng': lng,
           if (locationText != null && locationText.isNotEmpty) 'location_text': locationText,
           'face_detected': faceDetected,
-          if (employeeId != null) 'employee_id': employeeId,
+          if (employeeId != null && !autoDetect) 'employee_id': employeeId,
           if (autoDetect) 'auto_detect': true,
           if (battery != null) 'battery': battery,
+          if (faceEmbedding != null) 'face_embedding': faceEmbedding,
+          if (faceModelVersion != null) 'face_model_version': faceModelVersion,
+          if (livenessFrames != null) 'liveness_frames': livenessFrames,
         }),
       );
       try {
@@ -193,9 +202,12 @@ class ApiService {
   }
 
   static Future<Map<String, dynamic>> recognizeAndPunch({
-    required String photoPath,
+    String? photoPath,
     required double lat,
     required double lng,
+    required List<double> faceEmbedding,
+    required String faceModelVersion,
+    int livenessFrames = 2,
   }) async {
     return punchAttendance(
       type: 'in', // Backend auto-toggles IN/OUT for recognized staff
@@ -204,6 +216,9 @@ class ApiService {
       faceDetected: true,
       photoPath: photoPath,
       autoDetect: true,
+      faceEmbedding: faceEmbedding,
+      faceModelVersion: faceModelVersion,
+      livenessFrames: livenessFrames,
     );
   }
 
@@ -959,7 +974,7 @@ class ApiService {
   // Face Recognition & Images API
   // ==========================================
 
-  /// Upload one or multiple face reference images
+  /// Upload one or multiple face reference images (and verified MobileFaceNet embeddings)
   static Future<Map<String, dynamic>> uploadFaceImages({
     List<String>? filePaths,
     String? singleFilePath,
@@ -968,6 +983,10 @@ class ApiService {
     String? employeeCode,
     bool replace = false,
     bool setAsAvatar = false,
+    List<List<double>>? embeddings,
+    String? modelVersion,
+    List<double>? qualityScores,
+    String source = 'mobile',
   }) async {
     final headers = await _headers();
 
@@ -979,6 +998,10 @@ class ApiService {
       if (employeeCode != null) req.fields['employee_code'] = employeeCode;
       if (replace) req.fields['replace'] = '1';
       if (setAsAvatar) req.fields['set_as_avatar'] = '1';
+      if (modelVersion != null) req.fields['model_version'] = modelVersion;
+      if (embeddings != null && embeddings.isNotEmpty) req.fields['embeddings'] = jsonEncode(embeddings);
+      if (qualityScores != null && qualityScores.isNotEmpty) req.fields['quality_scores'] = jsonEncode(qualityScores);
+      req.fields['source'] = source;
 
       if (filePaths != null && filePaths.isNotEmpty) {
         for (var path in filePaths) {
@@ -1001,12 +1024,47 @@ class ApiService {
           if (employeeCode != null) 'employee_code': employeeCode,
           if (replace) 'replace': true,
           if (setAsAvatar) 'set_as_avatar': true,
+          if (modelVersion != null) 'model_version': modelVersion,
+          if (embeddings != null) 'embeddings': embeddings,
+          'source': source,
         }),
       );
       return jsonDecode(res.body);
     }
 
     return {'success': false, 'message': 'No image file or base64 data provided'};
+  }
+
+  /// Get pending face images awaiting MobileFaceNet embedding extraction
+  static Future<Map<String, dynamic>> getPendingFaceEmbeddings({int? userId}) async {
+    final queryStr = userId != null ? '?user_id=$userId' : '';
+    final res = await http.get(
+      Uri.parse('$baseUrl/face-embeddings/pending$queryStr'),
+      headers: await _headers(),
+    );
+    return jsonDecode(res.body);
+  }
+
+  /// Store verified on-device MobileFaceNet embeddings for self or staff
+  static Future<Map<String, dynamic>> storeFaceEmbeddings({
+    int? userId,
+    required String modelVersion,
+    required List<Map<String, dynamic>> items,
+    String source = 'mobile',
+    bool replace = false,
+  }) async {
+    final res = await http.post(
+      Uri.parse('$baseUrl/face-embeddings/store'),
+      headers: await _headers(),
+      body: jsonEncode({
+        if (userId != null) 'user_id': userId,
+        'model_version': modelVersion,
+        'items': items,
+        'source': source,
+        'replace': replace,
+      }),
+    );
+    return jsonDecode(res.body);
   }
 
   /// Get list of all face images for an employee

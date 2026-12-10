@@ -376,6 +376,12 @@ class _AttendanceCalendarDialogState extends State<AttendanceCalendarDialog> {
         final List<dynamic> allPunches = [];
         if (dayData['ins_list'] != null) allPunches.addAll(dayData['ins_list']);
         if (dayData['outs_list'] != null) allPunches.addAll(dayData['outs_list']);
+        allPunches.sort((a, b) {
+          DateTime? dtA = a['at'] != null ? DateTime.tryParse(a['at'].toString()) : null;
+          DateTime? dtB = b['at'] != null ? DateTime.tryParse(b['at'].toString()) : null;
+          if (dtA != null && dtB != null) return dtB.compareTo(dtA);
+          return 0;
+        });
 
         BoxDecoration boxDeco;
         Color textCol = Colors.white;

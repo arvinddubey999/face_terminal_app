@@ -7,7 +7,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Mobile App</string>
+	<string>Tulsi Fabrics HRMS</string>
+	<key>NSCameraUsageDescription</key>
+	<string>This app requires camera access for AI face scanning and attendance selfie verification.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>This app requires location access to verify punch attendance within designated office geofence boundaries.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>This app requires location access for live field staff tracking and attendance location logging.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>This app requires photo library access to upload documents and profile images.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>This app requires microphone access for attendance audio feedback.</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

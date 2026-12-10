@@ -55,14 +55,16 @@ class UserModel {
         role == 'manager' ||
         role == 'super_admin' ||
         perms.contains('attendance.mark') ||
-        perms.contains('attendance.bulk');
-    final bool canViewEmps = json['can_view_employees'] == true ||
-        role == 'admin' ||
-        role == 'manager' ||
-        role == 'super_admin' ||
+        perms.contains('attendance.bulk') ||
+        perms.contains('employee.edit') ||
+        perms.contains('employees.edit');
+    final bool canViewEmps = (role == 'admin' ||
+            role == 'manager' ||
+            role == 'super_admin' ||
+            role == 'super admin') ||
+        (json['can_view_employees'] == true && role != 'employee') ||
         perms.contains('employee.view') ||
-        perms.contains('employees.view') ||
-        perms.contains('attendance.view');
+        perms.contains('employees.view');
     final bool canEditEmps = json['can_edit_employees'] == true ||
         role == 'admin' ||
         role == 'super_admin' ||
@@ -110,6 +112,6 @@ class UserModel {
 
   bool get isSuperAdmin => role == 'super_admin' || role == 'super admin';
   bool get isManager => role == 'admin' || role == 'manager' || role == 'super_admin' || role == 'super admin';
-  bool get canAccessStaffTab => canViewEmployees || isManager;
+  bool get canAccessStaffTab => isManager || (canViewEmployees && canMarkOthers);
   String? get photoUrl => photo;
 }
