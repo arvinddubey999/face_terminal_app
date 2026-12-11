@@ -7,8 +7,15 @@ import 'edit_profile_screen.dart';
 
 class EmployeeDetailScreen extends StatefulWidget {
   final Map<String, dynamic> employee;
+  final DateTime? initialMonth;
+  final bool isSelfView;
 
-  const EmployeeDetailScreen({super.key, required this.employee});
+  const EmployeeDetailScreen({
+    super.key,
+    required this.employee,
+    this.initialMonth,
+    this.isSelfView = false,
+  });
 
   @override
   State<EmployeeDetailScreen> createState() => _EmployeeDetailScreenState();
@@ -26,6 +33,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialMonth != null) {
+      _currentMonth = DateTime(widget.initialMonth!.year, widget.initialMonth!.month, 1);
+    }
     _loadAttendanceData();
   }
 
@@ -145,9 +155,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     final int earlyCount = _attendanceData?['early'] ?? 0;
 
     return Scaffold(
-      backgroundColor: const Color(0xFFD1FAE5), // Mint background matching SS 2
+      backgroundColor: const Color(0xFFF4F6F9), // Clean light body background matching SS 5
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0F172A),
+        backgroundColor: const Color(0xFF2E5885),
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
@@ -155,32 +165,33 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         ),
         title: const Text('Staff Attendance Profile', style: TextStyle(color: Colors.white, fontSize: 16)),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.edit, color: Colors.white),
-            tooltip: 'Edit Profile',
-            onPressed: () async {
-              final updated = await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => EditProfileScreen(
-                    employee: widget.employee,
-                    onUpdated: _loadAttendanceData,
-                    isSelf: false,
-                    canManageEmployees: true,
+          if (!widget.isSelfView)
+            IconButton(
+              icon: const Icon(Icons.edit, color: Colors.white),
+              tooltip: 'Edit Profile',
+              onPressed: () async {
+                final updated = await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => EditProfileScreen(
+                      employee: widget.employee,
+                      onUpdated: _loadAttendanceData,
+                      isSelf: false,
+                      canManageEmployees: true,
+                    ),
                   ),
-                ),
-              );
-              if (updated == true) _loadAttendanceData();
-            },
-          ),
+                );
+                if (updated == true) _loadAttendanceData();
+              },
+            ),
         ],
       ),
       body: SafeArea(
         child: Column(
           children: [
-            // Top Profile Card matching SS 2
+            // Top Profile Card matching SS 5
             Container(
-              color: const Color(0xFF0F172A),
+              color: const Color(0xFF2E5885),
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
               child: Column(
                 children: [
@@ -268,22 +279,22 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       padding: const EdgeInsets.all(16),
                       child: Column(
                         children: [
-                          // Month Switcher Header (Light blue bar matching SS 5)
+                          // Month Switcher Header matching SS 5
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF93C5FD),
-                              borderRadius: BorderRadius.circular(6),
+                              color: const Color(0xFF2E5885),
+                              borderRadius: BorderRadius.circular(8),
                             ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text('Attendance For', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF0F172A))),
+                                const Text('Attendance For', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white)),
                                 Row(
                                   children: [
                                     InkWell(
                                       onTap: () => _changeMonth(-1),
-                                      child: const Icon(Icons.chevron_left, size: 20, color: Color(0xFF0F172A)),
+                                      child: const Icon(Icons.chevron_left, size: 22, color: Colors.white),
                                     ),
                                     const SizedBox(width: 8),
                                     InkWell(
@@ -315,7 +326,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                     const SizedBox(width: 8),
                                     InkWell(
                                       onTap: () => _changeMonth(1),
-                                      child: const Icon(Icons.chevron_right, size: 20, color: Color(0xFF0F172A)),
+                                      child: const Icon(Icons.chevron_right, size: 22, color: Colors.white),
                                     ),
                                   ],
                                 ),
@@ -324,7 +335,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           ),
                           const SizedBox(height: 14),
 
-                          // KPI Summary Badges matching Web Staff Profile (Requirement 6)
+                          // KPI Summary Badges matching Web Staff Profile & SS 5
                           SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
                             child: Row(
@@ -332,26 +343,29 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                 _buildStatCard('Payable Days', '$payableDays days', const Color(0xFF10B981), 'payable'),
                                 _buildStatCard('Present', '$presentCount days', const Color(0xFF22C55E), 'present'),
                                 _buildStatCard('Absent', '$absentCount times', const Color(0xFFEF4444), 'absent'),
-                                _buildStatCard('Half Day', '$halfCount times', const Color(0xFF0284C7), 'half'),
+                                _buildStatCard('Half Day', '$halfCount times', const Color(0xFF0EA5E9), 'half'),
                                 _buildStatCard('Holiday', '$holidayCount times', const Color(0xFF0D9488), 'holiday'),
                                 _buildStatCard('Week Off', '$weekOffCount times', const Color(0xFF38BDF8), 'week_off'),
                                 _buildStatCard('WO-P', '$wopCount times', const Color(0xFF2563EB), 'wop'),
                                 _buildStatCard('H-P', '$hopCount times', const Color(0xFFDB2777), 'hop'),
                                 _buildStatCard('Late', '$lateCount times', const Color(0xFFD97706), 'late'),
                                 _buildStatCard('Early', '$earlyCount times', const Color(0xFF06B6D4), 'early'),
-                                _buildStatCard('Casual Leave', '$leaveCount times', const Color(0xFFF97316), 'leave'),
+                                _buildStatCard('Casual Leave', '$leaveCount times', const Color(0xFFF59E0B), 'leave'),
                               ],
                             ),
                           ),
                           const SizedBox(height: 16),
 
-                          // Calendar Grid View matching SS 2 & SS 3
+                          // Calendar Grid View matching SS 5 clean white theme
                           Container(
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF0F172A),
-                              borderRadius: BorderRadius.circular(16),
-                              boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 6)],
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                              boxShadow: [
+                                BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 8, offset: const Offset(0, 2)),
+                              ],
                             ),
                             child: Column(
                               children: [
@@ -361,7 +375,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                   children: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
                                       .map((d) => SizedBox(
                                             width: 36,
-                                            child: Text(d, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.white70)),
+                                            child: Text(d, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E293B))),
                                           ))
                                       .toList(),
                                 ),
@@ -510,10 +524,11 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           textCol = const Color(0xFFE0F2FE);
         } else {
           boxDeco = BoxDecoration(
-            color: Colors.white10,
+            color: const Color(0xFFF8FAFC),
             borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
           );
-          textCol = Colors.white70;
+          textCol = const Color(0xFF334155);
         }
 
         final formattedDateStr = '$dayNum ${_getMonthName(_currentMonth.month)} ${_currentMonth.year}';
@@ -581,7 +596,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         child: Text(
           label,
           style: TextStyle(
-            color: isActive ? const Color(0xFF0F172A) : Colors.white70,
+            color: isActive ? const Color(0xFF2E5885) : Colors.white70,
             fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
             fontSize: 12,
           ),
@@ -592,6 +607,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
 
   Widget _buildStatCard(String title, String count, Color accentCol, String filterKey) {
     final isSelected = _filterStatus == filterKey;
+    final Color cardBg = Color.alphaBlend(
+      accentCol.withOpacity(isSelected ? 0.22 : 0.13),
+      Colors.white,
+    );
     return GestureDetector(
       onTap: () {
         setState(() {
@@ -599,17 +618,17 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         });
       },
       child: Container(
-        width: 105,
+        width: 110,
         margin: const EdgeInsets.only(right: 8),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: const Color(0xFF181F2E),
-          borderRadius: BorderRadius.circular(10),
+          color: cardBg,
+          borderRadius: BorderRadius.circular(6),
           border: Border(
             left: BorderSide(color: accentCol, width: 4),
-            top: BorderSide(color: isSelected ? accentCol : Colors.white12),
-            right: BorderSide(color: isSelected ? accentCol : Colors.white12),
-            bottom: BorderSide(color: isSelected ? accentCol : Colors.white12),
+            top: BorderSide(color: isSelected ? accentCol : accentCol.withOpacity(0.18)),
+            right: BorderSide(color: isSelected ? accentCol : accentCol.withOpacity(0.18)),
+            bottom: BorderSide(color: isSelected ? accentCol : accentCol.withOpacity(0.18)),
           ),
         ),
         child: Column(
@@ -620,14 +639,14 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 10, color: Colors.white70, fontWeight: FontWeight.w500),
+              style: const TextStyle(fontSize: 11, color: Color(0xFF475569), fontWeight: FontWeight.w500),
             ),
             const SizedBox(height: 3),
             Text(
               count,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13, color: Colors.white, fontWeight: FontWeight.bold),
+              style: const TextStyle(fontSize: 14, color: Color(0xFF0F172A), fontWeight: FontWeight.bold),
             ),
           ],
         ),

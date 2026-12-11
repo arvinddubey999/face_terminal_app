@@ -9,7 +9,7 @@ import '../models/user_model.dart';
 import '../services/api_service.dart';
 import '../services/face_recognition_service.dart';
 import 'attendance_scan_screen.dart';
-import 'attendance_calendar_dialog.dart';
+import 'day_attendance_history_dialog.dart';
 import 'employee_detail_screen.dart';
 import 'edit_profile_screen.dart';
 import 'company_holidays_screen.dart';
@@ -41,6 +41,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<String> _departmentsList = [];
   Map<String, dynamic>? _staffHistoryData;
   bool _isLoading = true;
+  bool _isGeofenceRestricted = false;
+  bool _isInsideGeofence = true;
+  bool _isCheckingGeofence = false;
+  String _geofenceErrorMsg = 'You are not within the allowed location radius';
 
   bool _showAllStats = false; // Show More / Show Less toggle state
   String? _activeBadgeFilter;
@@ -304,9 +308,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
       _updateLiveTracking(todayInfo['next_action'] == 'out');
       _applyFilters();
+      _refreshGeofenceStatus();
     } catch (e) {
       debugPrint("Error loading dashboard data: $e");
       setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _refreshGeofenceStatus() async {
+    if (!mounted) return;
+    setState(() => _isCheckingGeofence = true);
+    try {
+      final pos = await ApiService.getDeviceCurrentPosition();
+      final geoRes = await ApiService.checkGeofenceStatus(
+        lat: pos?.latitude,
+        lng: pos?.longitude,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isGeofenceRestricted = geoRes['geofence_required'] == true;
+        _isInsideGeofence = geoRes['inside'] == true;
+        final msg = (geoRes['message'] ?? '').toString().trim();
+        if (msg.isNotEmpty) {
+          _geofenceErrorMsg = msg;
+        }
+        _isCheckingGeofence = false;
+      });
+    } catch (e) {
+      debugPrint("Geofence check error: $e");
+      if (mounted) {
+        setState(() => _isCheckingGeofence = false);
+      }
     }
   }
 
@@ -589,6 +621,45 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
 
+        // Geofence validation alert matching SS 1 directly above disabled button
+        if (_isGeofenceRestricted && !_isInsideGeofence)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            color: const Color(0xFFFFEBEE),
+            child: Row(
+              children: [
+                const Icon(Icons.location_off_outlined, color: Color(0xFFD32F2F), size: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    _geofenceErrorMsg.isNotEmpty
+                        ? _geofenceErrorMsg
+                        : 'You are not within the allowed location radius',
+                    style: const TextStyle(
+                      color: Color(0xFFC62828),
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                InkWell(
+                  onTap: _isCheckingGeofence ? null : _refreshGeofenceStatus,
+                  child: Padding(
+                    padding: const EdgeInsets.all(4.0),
+                    child: _isCheckingGeofence
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFC62828)),
+                          )
+                        : const Icon(Icons.refresh, color: Color(0xFFC62828), size: 22),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
         // Bottom Punch Button
         Padding(
           padding: const EdgeInsets.all(20.0),
@@ -597,18 +668,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
             height: 52,
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: isIn ? const Color(0xFFDC2626) : const Color(0xFF22C55E),
+                backgroundColor: (_isGeofenceRestricted && !_isInsideGeofence)
+                    ? const Color(0xFFC4C6C8)
+                    : (isIn ? const Color(0xFFDC2626) : const Color(0xFF22C55E)),
+                disabledBackgroundColor: const Color(0xFFC4C6C8),
+                disabledForegroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              onPressed: () {
-                if (widget.user.isManager || widget.user.canMarkOthers) {
-                  _showManagerEmployeePickerAndPunch(nextAction);
-                } else {
-                  _openScanScreen(nextAction, null);
-                }
-              },
+              onPressed: (_isGeofenceRestricted && !_isInsideGeofence)
+                  ? null
+                  : () {
+                      if (widget.user.isManager || widget.user.canMarkOthers) {
+                        _showManagerEmployeePickerAndPunch(nextAction);
+                      } else {
+                        _openScanScreen(nextAction, null);
+                      }
+                    },
               child: Text(
-                isIn ? 'Punch OUT' : 'Punch IN',
+                (_isGeofenceRestricted && !_isInsideGeofence)
+                    ? 'Not at workplace'
+                    : (isIn ? 'Punch OUT' : 'Punch IN'),
                 style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18),
               ),
             ),
@@ -1443,13 +1522,41 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // ==========================================
   Widget _buildStaffAttendanceDashboardTab() {
     final historyDays = _staffHistoryData?['days'] ?? [];
+    final now = DateTime.now();
+    final List<dynamic> apiMonths = (_staffHistoryData?['recent_months'] is List && (_staffHistoryData?['recent_months'] as List).isNotEmpty)
+        ? (_staffHistoryData!['recent_months'] as List)
+        : [
+            {
+              'month': now.month,
+              'year': now.year,
+              'month_name': _getFullMonthName(now.month),
+              'has_report': true,
+            }
+          ];
+    const List<Color> reportPalette = [
+      Color(0xFF2E5885),
+      Color(0xFFF87171),
+      Color(0xFF818CF8),
+      Color(0xFF34D399),
+    ];
 
     return Scaffold(
       backgroundColor: const Color(0xFF11141E), // Dark background matching staff dashboard 1 & 2
       floatingActionButton: FloatingActionButton(
-        backgroundColor: const Color(0xFFF97316), // Orange floating hand button matching SS 1 & 2
+        backgroundColor: (_isGeofenceRestricted && !_isInsideGeofence)
+            ? const Color(0xFF94A3B8)
+            : const Color(0xFFF97316), // Orange floating hand button matching SS 1 & 2
         child: const Icon(Icons.front_hand, color: Colors.white),
         onPressed: () async {
+          if (_isGeofenceRestricted && !_isInsideGeofence) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                backgroundColor: const Color(0xFFC62828),
+                content: Text(_geofenceErrorMsg.isNotEmpty ? _geofenceErrorMsg : 'You are not within the allowed location radius'),
+              ),
+            );
+            return;
+          }
           final nextAction = _todayInfo?['next_action'] ?? 'in';
           final updated = await Navigator.push(
             context,
@@ -1502,22 +1609,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
               const SizedBox(height: 24),
 
-              // Previous Reports Section (Matching SS 1 & 2)
+              // Previous Reports Section (Current month first + up to 3 previous months with reports)
               const Text('Previous Reports', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
-              const Text('View your last 2 sessions', style: TextStyle(fontSize: 12, color: Colors.white54)),
+              const Text('View your monthly attendance reports', style: TextStyle(fontSize: 12, color: Colors.white54)),
               const SizedBox(height: 14),
 
               SizedBox(
                 height: 150,
-                child: ListView(
+                child: ListView.separated(
                   scrollDirection: Axis.horizontal,
-                  children: [
-                    _buildMonthReportCard('November', '2026', 11, 2026, const Color(0xFFF87171)),
-                    const SizedBox(width: 12),
-                    _buildMonthReportCard('October', '2026', 10, 2026, const Color(0xFF818CF8)),
-                    const SizedBox(width: 12),
-                    _buildMonthReportCard('September', '2026', 9, 2026, const Color(0xFF34D399)),
-                  ],
+                  itemCount: apiMonths.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 12),
+                  itemBuilder: (ctx, idx) {
+                    final m = apiMonths[idx] as Map<String, dynamic>;
+                    final int mNum = (m['month'] is int) ? m['month'] : int.tryParse(m['month'].toString()) ?? now.month;
+                    final int yNum = (m['year'] is int) ? m['year'] : int.tryParse(m['year'].toString()) ?? now.year;
+                    final String mLabel = (m['month_name'] ?? _getFullMonthName(mNum)).toString();
+                    final Color cardCol = reportPalette[idx % reportPalette.length];
+                    return _buildMonthReportCard(mLabel, '$yNum', mNum, yNum, cardCol);
+                  },
                 ),
               ),
               const SizedBox(height: 24),
@@ -1551,50 +1661,76 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             DateTime? dt = DateTime.tryParse(dateStr);
                             String dayName = dt != null ? _getDayName(dt.weekday) : dateStr;
                             String formattedDate = dt != null ? '${_getMonthName(dt.month)} ${dt.day}, ${dt.year}' : dateStr;
+                            String dialogDate = dt != null ? '${dt.day} ${_getMonthName(dt.month)} ${dt.year}' : formattedDate;
 
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 12),
-                              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF181C28),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: Colors.white10),
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(dayName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.white)),
-                                      Text(formattedDate, style: const TextStyle(fontSize: 12, color: Colors.white54)),
-                                    ],
-                                  ),
-                                  Row(
-                                    children: [
-                                      if (inTime.isNotEmpty) ...[
-                                        Column(
-                                          crossAxisAlignment: CrossAxisAlignment.end,
-                                          children: [
-                                            const Text('IN', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.greenAccent)),
-                                            Text(inTime, style: const TextStyle(fontSize: 12, color: Colors.white70)),
-                                          ],
-                                        ),
-                                        const SizedBox(width: 14),
+                            final List<dynamic> dayPunches = [];
+                            if (day['ins_list'] != null) dayPunches.addAll(day['ins_list']);
+                            if (day['outs_list'] != null) dayPunches.addAll(day['outs_list']);
+                            dayPunches.sort((a, b) {
+                              DateTime? dtA = a['at'] != null ? DateTime.tryParse(a['at'].toString()) : null;
+                              DateTime? dtB = b['at'] != null ? DateTime.tryParse(b['at'].toString()) : null;
+                              if (dtA != null && dtB != null) return dtB.compareTo(dtA);
+                              return 0;
+                            });
+
+                            return InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () {
+                                DayAttendanceHistoryDialog.show(
+                                  context,
+                                  employeeName: widget.user.name,
+                                  userId: widget.user.id,
+                                  formattedDate: dialogDate,
+                                  dateStr: dateStr,
+                                  shiftName: widget.user.shiftName,
+                                  punches: dayPunches,
+                                  onRefreshNeeded: _loadDashboardData,
+                                );
+                              },
+                              child: Container(
+                                margin: const EdgeInsets.only(bottom: 12),
+                                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF181C28),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: Colors.white10),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(dayName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.white)),
+                                        Text(formattedDate, style: const TextStyle(fontSize: 12, color: Colors.white54)),
                                       ],
-                                      if (outTime.isNotEmpty) ...[
-                                        Column(
-                                          crossAxisAlignment: CrossAxisAlignment.end,
-                                          children: [
-                                            const Text('OUT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.orangeAccent)),
-                                            Text(outTime, style: const TextStyle(fontSize: 12, color: Colors.white70)),
-                                            if (hours.isNotEmpty) Text('$hours hrs', style: const TextStyle(fontSize: 10, color: Colors.white38)),
-                                          ],
-                                        ),
+                                    ),
+                                    Row(
+                                      children: [
+                                        if (inTime.isNotEmpty) ...[
+                                          Column(
+                                            crossAxisAlignment: CrossAxisAlignment.end,
+                                            children: [
+                                              const Text('IN', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.greenAccent)),
+                                              Text(inTime, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                                            ],
+                                          ),
+                                          const SizedBox(width: 14),
+                                        ],
+                                        if (outTime.isNotEmpty) ...[
+                                          Column(
+                                            crossAxisAlignment: CrossAxisAlignment.end,
+                                            children: [
+                                              const Text('OUT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.orangeAccent)),
+                                              Text(outTime, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                                              if (hours.isNotEmpty) Text('$hours hrs', style: const TextStyle(fontSize: 10, color: Colors.white38)),
+                                            ],
+                                          ),
+                                        ],
                                       ],
-                                    ],
-                                  ),
-                                ],
+                                    ),
+                                  ],
+                                ),
                               ),
                             );
                           },
@@ -1609,13 +1745,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _buildMonthReportCard(String month, String year, int monthNum, int yearNum, Color accentColor) {
     return GestureDetector(
       onTap: () {
-        AttendanceCalendarDialog.show(
+        final selfEmployee = <String, dynamic>{
+          'id': widget.user.id,
+          'user_id': widget.user.id,
+          'name': widget.user.name,
+          'phone': widget.user.phone,
+          'email': widget.user.email ?? '',
+          'designation': widget.user.designation ?? widget.user.role,
+          'shift_name': widget.user.shiftName ?? '',
+          'photo': widget.user.photoUrl ?? '',
+        };
+        Navigator.push(
           context,
-          userId: widget.user.id,
-          userName: widget.user.name,
-          month: monthNum,
-          year: yearNum,
-        );
+          MaterialPageRoute(
+            builder: (_) => EmployeeDetailScreen(
+              employee: selfEmployee,
+              initialMonth: DateTime(yearNum, monthNum, 1),
+              isSelfView: true,
+            ),
+          ),
+        ).then((_) => _loadDashboardData());
       },
       child: Container(
         width: 170,
@@ -1958,6 +2107,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   String _getMonthName(int month) {
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return months[(month - 1) % 12];
+  }
+
+  String _getFullMonthName(int month) {
+    const months = [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
     return months[(month - 1) % 12];
   }
 }

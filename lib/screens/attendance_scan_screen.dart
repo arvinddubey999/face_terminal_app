@@ -387,7 +387,8 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
 
         final double baseSmile = res1.smilingProbability ?? 0.0;
         final double baseEyeOpen = ((res1.leftEyeOpenProbability ?? 0.85) + (res1.rightEyeOpenProbability ?? 0.85)) / 2.0;
-        bool sawEyeDip = baseEyeOpen < 0.38;
+        bool sawEyeDip = baseEyeOpen < 0.45;
+        int mismatchCount = 0;
 
         if (mounted) {
           setState(() {
@@ -396,11 +397,11 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
           });
         }
 
-        for (int probe = 0; probe < 8; probe++) {
+        for (int probe = 0; probe < 9; probe++) {
           if (!mounted || _cameraController == null || !_cameraController!.value.isInitialized) {
             break;
           }
-          await Future.delayed(const Duration(milliseconds: 240));
+          await Future.delayed(const Duration(milliseconds: 200));
           final xf = await _cameraController!.takePicture();
           final resK = await FaceRecognitionService.instance.extractFaceEmbedding(
             xf.path,
@@ -412,25 +413,35 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
           } catch (_) {}
 
           if (!resK.success || resK.embedding == null) {
-            // Eye closure or brief blink motion may skip landmarks; continue polling
+            // Eye closure, slight tilt, or blink transition may skip landmarks; continue polling
             continue;
           }
 
           final sim = FaceRecognitionService.cosineSimilarity(res1.embedding!, resK.embedding!);
-          if (sim < 0.72) {
-            // Different face appeared mid-scan -> abort immediately
-            setState(() {
-              _isScanning = false;
-              _isTakingPhoto = false;
-              _faceVerified = false;
-              _capturedImage = null;
-              _errorMessage = 'Face changed during scan. Only one employee must stay in front of the camera.';
-              _faceStatusText = 'Tap "Scan Face Now" to retry';
-            });
-            await TtsService.speak('Face changed during scan. Please retry.');
-            return;
+          if (sim < 0.48) {
+            mismatchCount++;
+            if (mismatchCount >= 2) {
+              // Real face swap appeared mid-scan -> abort
+              setState(() {
+                _isScanning = false;
+                _isTakingPhoto = false;
+                _faceVerified = false;
+                _capturedImage = null;
+                _errorMessage = 'Another person detected in frame. Keep only one face inside the circle.';
+                _faceStatusText = 'Tap "Scan Face Now" to retry';
+              });
+              await TtsService.speak('Please keep only one face inside the circle.');
+              return;
+            }
+            continue;
           }
 
+          // Ignore transitional motion-blur frames between 0.48 and 0.62 without aborting scan
+          if (sim < 0.62) {
+            continue;
+          }
+
+          mismatchCount = 0;
           verifiedFrameCount++;
 
           final lEye = resK.leftEyeOpenProbability ?? 0.8;
@@ -438,21 +449,21 @@ class _AttendanceScanScreenState extends State<AttendanceScanScreen>
           final eyeAvg = (lEye + rEye) / 2.0;
           final smile = resK.smilingProbability;
 
-          if (lEye < 0.38 || rEye < 0.38 || (baseEyeOpen - eyeAvg) >= 0.30) {
+          if (lEye < 0.45 || rEye < 0.45 || (baseEyeOpen - eyeAvg) >= 0.22) {
             sawEyeDip = true;
           }
 
-          if (sawEyeDip && lEye > 0.55 && rEye > 0.55) {
+          if (sawEyeDip && lEye > 0.50 && rEye > 0.50) {
             livenessPassed = true;
             livenessType = 'blink';
             openEmbeddings.add(resK.embedding!);
             if (openEmbeddings.length >= 2 && verifiedFrameCount >= 3) break;
-          } else if (smile != null && (smile - baseSmile).abs() >= 0.28 && lEye > 0.45 && rEye > 0.45) {
+          } else if (smile != null && (smile - baseSmile).abs() >= 0.22 && lEye > 0.40 && rEye > 0.40) {
             livenessPassed = true;
             livenessType = 'smile';
             openEmbeddings.add(resK.embedding!);
             if (openEmbeddings.length >= 2 && verifiedFrameCount >= 3) break;
-          } else if (lEye > 0.55 && rEye > 0.55 && openEmbeddings.length < 3) {
+          } else if (lEye > 0.50 && rEye > 0.50 && openEmbeddings.length < 3) {
             openEmbeddings.add(resK.embedding!);
           }
         }

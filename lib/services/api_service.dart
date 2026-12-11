@@ -247,8 +247,21 @@ class ApiService {
     );
   }
 
-  static Future<Map<String, dynamic>> getTodayPunches() async {
-    final res = await http.get(Uri.parse('$baseUrl/attendance/today'), headers: await _headers());
+  static Future<Map<String, dynamic>> getTodayPunches({double? lat, double? lng}) async {
+    final queryParams = <String>[];
+    if (lat != null) queryParams.add('lat=$lat');
+    if (lng != null) queryParams.add('lng=$lng');
+    final q = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
+    final res = await http.get(Uri.parse('$baseUrl/attendance/today$q'), headers: await _headers());
+    return jsonDecode(res.body);
+  }
+
+  static Future<Map<String, dynamic>> checkGeofenceStatus({double? lat, double? lng}) async {
+    final queryParams = <String>[];
+    if (lat != null) queryParams.add('lat=$lat');
+    if (lng != null) queryParams.add('lng=$lng');
+    final q = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
+    final res = await http.get(Uri.parse('$baseUrl/attendance/geofence-status$q'), headers: await _headers());
     return jsonDecode(res.body);
   }
 
