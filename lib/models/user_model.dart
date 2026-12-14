@@ -11,6 +11,8 @@ class UserModel {
   final String? companyName;
   final String? shiftName;
   final bool canMarkOthers;
+  final bool canAddAttendance;
+  final bool canEditAttendance;
   final bool canViewEmployees;
   final bool canEditEmployees;
   final bool canViewTasks;
@@ -35,6 +37,8 @@ class UserModel {
     this.companyName,
     this.shiftName,
     this.canMarkOthers = false,
+    this.canAddAttendance = false,
+    this.canEditAttendance = false,
     this.canViewEmployees = false,
     this.canEditEmployees = false,
     this.canViewTasks = false,
@@ -58,6 +62,17 @@ class UserModel {
         perms.contains('attendance.bulk') ||
         perms.contains('employee.edit') ||
         perms.contains('employees.edit');
+    final bool canAddAtt = json['can_add_attendance'] == true ||
+        role == 'admin' ||
+        role == 'super_admin' ||
+        role == 'super admin' ||
+        perms.contains('attendance.mark') ||
+        perms.contains('attendance.bulk');
+    final bool canEditAtt = json['can_edit_attendance'] == true ||
+        role == 'admin' ||
+        role == 'super_admin' ||
+        role == 'super admin' ||
+        perms.contains('attendance.edit');
     final bool canViewEmps = (role == 'admin' ||
             role == 'manager' ||
             role == 'super_admin' ||
@@ -97,6 +112,8 @@ class UserModel {
       companyName: json['company_name'] ?? (json['company'] is Map ? json['company']['name'] : null) ?? 'TULSI FABRICS INDIA PVT LTD',
       shiftName: json['shift_name'] ?? (json['shift'] is Map ? json['shift']['name'] : null),
       canMarkOthers: canMark,
+      canAddAttendance: canAddAtt,
+      canEditAttendance: canEditAtt,
       canViewEmployees: canViewEmps,
       canEditEmployees: canEditEmps,
       canViewTasks: canTasks,

@@ -16,7 +16,7 @@ class _GetStartedSliderScreenState extends State<GetStartedSliderScreen> {
 
   final List<Map<String, String>> _slides = [
     {
-      'title': 'ADCodeNexus',
+      'title': 'Tulsi Group',
       'subtitle': '"Smart Work Management, Smarter Business"',
       'desc': 'Smart Staff Attendance & Real-Time Business Tracking in one easy app.',
       'icon': 'business',

@@ -606,7 +606,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
 
-        // Center ADCodeNexus Brand Logo
+        // Center Company Brand Logo
         Expanded(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1365,7 +1365,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 onTap: () {
                                   Navigator.push(
                                     context,
-                                    MaterialPageRoute(builder: (_) => EmployeeDetailScreen(employee: emp)),
+                                    MaterialPageRoute(
+                                      builder: (_) => EmployeeDetailScreen(
+                                        employee: emp,
+                                        canAddAttendance: widget.user.canAddAttendance,
+                                        canEditAttendance: widget.user.canEditAttendance,
+                                      ),
+                                    ),
                                   );
                                 },
                                 leading: CircleAvatar(
@@ -1684,6 +1690,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   dateStr: dateStr,
                                   shiftName: widget.user.shiftName,
                                   punches: dayPunches,
+                                  canAdd: widget.user.canAddAttendance,
+                                  canEdit: widget.user.canEditAttendance,
                                   onRefreshNeeded: _loadDashboardData,
                                 );
                               },
@@ -1762,6 +1770,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               employee: selfEmployee,
               initialMonth: DateTime(yearNum, monthNum, 1),
               isSelfView: true,
+              canAddAttendance: widget.user.canAddAttendance,
+              canEditAttendance: widget.user.canEditAttendance,
             ),
           ),
         ).then((_) => _loadDashboardData());
@@ -1818,7 +1828,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   // ==========================================
-  // TAB: SETTINGS TAB (WITH ADCodeNexus WEBSITE LINK & BRANDING)
+  // TAB: SETTINGS TAB (WITH TULSI GROUP BRANDING)
   // ==========================================
   Widget _buildSettingsTab() {
     final user = widget.user;

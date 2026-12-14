@@ -9,12 +9,16 @@ class EmployeeDetailScreen extends StatefulWidget {
   final Map<String, dynamic> employee;
   final DateTime? initialMonth;
   final bool isSelfView;
+  final bool canAddAttendance;
+  final bool canEditAttendance;
 
   const EmployeeDetailScreen({
     super.key,
     required this.employee,
     this.initialMonth,
     this.isSelfView = false,
+    this.canAddAttendance = false,
+    this.canEditAttendance = false,
   });
 
   @override
@@ -544,6 +548,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               dateStr: dateStr,
               shiftName: widget.employee['shift_name']?.toString(),
               punches: allPunches,
+              canAdd: widget.canAddAttendance,
+              canEdit: widget.canEditAttendance,
               onRefreshNeeded: () => _loadAttendanceData(),
             );
           },

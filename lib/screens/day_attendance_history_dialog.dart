@@ -8,6 +8,8 @@ class DayAttendanceHistoryDialog extends StatefulWidget {
   final String dateStr;
   final String? shiftName;
   final List<dynamic> punches; // list of serialized punch objects
+  final bool canAdd;
+  final bool canEdit;
   final VoidCallback? onRefreshNeeded;
 
   const DayAttendanceHistoryDialog({
@@ -18,6 +20,8 @@ class DayAttendanceHistoryDialog extends StatefulWidget {
     required this.dateStr,
     this.shiftName,
     required this.punches,
+    this.canAdd = false,
+    this.canEdit = false,
     this.onRefreshNeeded,
   });
 
@@ -29,6 +33,8 @@ class DayAttendanceHistoryDialog extends StatefulWidget {
     required String dateStr,
     String? shiftName,
     required List<dynamic> punches,
+    bool canAdd = false,
+    bool canEdit = false,
     VoidCallback? onRefreshNeeded,
   }) {
     showModalBottomSheet(
@@ -42,6 +48,8 @@ class DayAttendanceHistoryDialog extends StatefulWidget {
         dateStr: dateStr,
         shiftName: shiftName,
         punches: punches,
+        canAdd: canAdd,
+        canEdit: canEdit,
         onRefreshNeeded: onRefreshNeeded,
       ),
     );
@@ -492,11 +500,13 @@ class _DayAttendanceHistoryDialogState extends State<DayAttendanceHistoryDialog>
       ),
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        floatingActionButton: FloatingActionButton(
-          backgroundColor: const Color(0xFFF97316),
-          onPressed: _showAddModal,
-          child: const Icon(Icons.add, color: Colors.white, size: 28),
-        ),
+        floatingActionButton: widget.canAdd
+            ? FloatingActionButton(
+                backgroundColor: const Color(0xFFF97316),
+                onPressed: _showAddModal,
+                child: const Icon(Icons.add, color: Colors.white, size: 28),
+              )
+            : null,
         body: Column(
           children: [
           // Header Bar matching SS
@@ -545,24 +555,25 @@ class _DayAttendanceHistoryDialogState extends State<DayAttendanceHistoryDialog>
               border: Border(bottom: BorderSide(color: Colors.white12)),
             ),
             child: Row(
-              children: const [
-                SizedBox(
-                  width: 50,
-                  child: Text('Action', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold, fontSize: 12)),
-                ),
-                SizedBox(
+              children: [
+                if (widget.canEdit)
+                  const SizedBox(
+                    width: 50,
+                    child: Text('Action', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold, fontSize: 12)),
+                  ),
+                const SizedBox(
                   width: 65,
                   child: Text('Status', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold, fontSize: 12)),
                 ),
-                Expanded(
+                const Expanded(
                   flex: 2,
                   child: Text('Time', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold, fontSize: 12)),
                 ),
-                Expanded(
+                const Expanded(
                   flex: 3,
                   child: Text('Location', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold, fontSize: 12)),
                 ),
-                SizedBox(
+                const SizedBox(
                   width: 60,
                   child: Text('Photo', textAlign: TextAlign.end, style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold, fontSize: 12)),
                 ),
@@ -591,25 +602,26 @@ class _DayAttendanceHistoryDialogState extends State<DayAttendanceHistoryDialog>
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                         child: Row(
                           children: [
-                            // Action Edit Icon Button matching SS
-                            SizedBox(
-                              width: 50,
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: InkWell(
-                                  onTap: () => _showEditModal(p),
-                                  child: Container(
-                                    padding: const EdgeInsets.all(6),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white10,
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: const Color(0xFF38BDF8)),
+                            // Action Edit Icon Button (only when permitted to edit attendance)
+                            if (widget.canEdit)
+                              SizedBox(
+                                width: 50,
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: InkWell(
+                                    onTap: () => _showEditModal(p),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(6),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white10,
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: const Color(0xFF38BDF8)),
+                                      ),
+                                      child: const Icon(Icons.edit_square, color: Color(0xFF38BDF8), size: 16),
                                     ),
-                                    child: const Icon(Icons.edit_square, color: Color(0xFF38BDF8), size: 16),
                                   ),
                                 ),
                               ),
-                            ),
 
                             // Status Badge (IN / OUT)
                             SizedBox(
