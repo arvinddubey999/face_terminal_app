@@ -764,6 +764,7 @@ class ApiService {
   static Future<Map<String, dynamic>> sendLocationPing({
     required double lat,
     required double lng,
+    double? accuracy,
     double? speed,
     int? battery,
     String? status,
@@ -778,6 +779,7 @@ class ApiService {
         body: jsonEncode({
           'lat': lat,
           'lng': lng,
+          if (accuracy != null) 'accuracy': accuracy,
           if (speed != null) 'speed': speed,
           if (actualBattery != null) 'battery': actualBattery,
           if (status != null) 'status': status,

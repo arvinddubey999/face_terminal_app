@@ -6,6 +6,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'screens/login_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/task_detail_screen.dart';
+import 'screens/leave_request_screen.dart';
 import 'services/api_service.dart';
 import 'models/user_model.dart';
 import 'models/task_model.dart';
@@ -71,6 +72,20 @@ void handleNotificationNavigation(Map<String, dynamic> data) async {
       } catch (e) {
         debugPrint("Error opening task from notification: $e");
       }
+    }
+  }
+
+  if (data['type'] == 'leave_request') {
+    try {
+      final userRes = await ApiService.me();
+      if (userRes['user'] != null && navigatorKey.currentState != null) {
+        final user = UserModel.fromJson(userRes['user']);
+        navigatorKey.currentState!.push(
+          MaterialPageRoute(builder: (_) => LeaveRequestScreen(user: user)),
+        );
+      }
+    } catch (e) {
+      debugPrint("Error opening leave request from notification: $e");
     }
   }
 }

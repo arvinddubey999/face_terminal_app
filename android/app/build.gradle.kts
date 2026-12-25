@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -35,6 +38,14 @@ android {
                 excludes += listOf("**/x86/**", "**/x86_64/**")
             }
         }
+        resources {
+            excludes += listOf(
+                "META-INF/*.version",
+                "META-INF/androidx/**",
+                "META-INF/com/android/build/gradle/**",
+                "META-INF/version-control-info.textproto",
+            )
+        }
     }
 
     signingConfigs {
@@ -43,13 +54,30 @@ android {
             enableV2Signing = true
             enableV3Signing = true
         }
+        create("release") {
+            val keystorePropsFile = rootProject.file("key.properties")
+            if (keystorePropsFile.exists()) {
+                val props = Properties()
+                FileInputStream(keystorePropsFile).use { stream -> props.load(stream) }
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+            }
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            val keystorePropsFile = rootProject.file("key.properties")
+            signingConfig = if (keystorePropsFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

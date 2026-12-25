@@ -447,13 +447,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _sendTrackingPing() async {
     try {
-      final lat = await ApiService.getOfficeLat();
-      final lng = await ApiService.getOfficeLng();
+      final pos = await ApiService.getDeviceCurrentPosition();
+      if (pos == null || (pos.latitude == 0.0 && pos.longitude == 0.0)) {
+        return;
+      }
       final battery = await ApiService.getDeviceBatteryLevel();
       await ApiService.sendLocationPing(
-        lat: lat,
-        lng: lng,
-        speed: 0.0,
+        lat: pos.latitude,
+        lng: pos.longitude,
+        accuracy: pos.accuracy,
+        speed: pos.speed >= 0 ? pos.speed : 0.0,
         battery: battery,
         status: 'punched_in',
       );
